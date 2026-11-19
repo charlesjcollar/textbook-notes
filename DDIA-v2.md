@@ -883,6 +883,10 @@ SELECT ?personName WHERE {
 - Used widely, like in PostgreSQL, MySQL, Oracle, SQL Server, MongoDB, DynamoDB, Kafka, and in concensus algorithms like Raft (Used in CockroachDB, TiDB, etc, RabbitMQ Quorum queues)
 
 ### Synchronous Versus Asychronous Replication
+- A synchronous replication could be bad not only because of lag, but if the follower doesn't respond, client and leader can't tell.
+- In practice, if a database offers synchronous replication, it's just to **one** follower, and the rest are asynchronous. If the synchronous follower becomes slow or unavailable, one of the other asynchronous followers becomes synchronous in its place. Also called _semisynchronous_.
+- Can also have a majority of replicas updated synchronously
+- If all followers are asynchronous, if a leader fails and cannot recover, writes not yet written to followers are lost. The only benefit here is that a leader can continue to process writes even if all followers have fallen behind.
 
 ### Setting Up New Followers
 
