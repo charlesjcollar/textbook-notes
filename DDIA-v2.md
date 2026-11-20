@@ -962,40 +962,113 @@ SELECT ?personName WHERE {
   - The same user across multiple regions may be routed to multiple regions.
 
 #### Regions and availability zones
+- A region contains multiple availability zones connected by some very high-speed network. Latency is very low.
 
 #### Monotonic reads
+- If reading a record from replica A, then reading the same record from replica B, the second read could be older.
+- _Monotonic reads_ guarantee this doesn't happen. Not necessarily that the read will be the latest version.
+- Can be achieved by:
+  - Making sure users always make reads from the same replica. (Hard if a replica fails and reads are re-routed.)
 
 #### Consistent prefix reads
+- If record A has a causal dependency on record B, we expect A to be read before B. But that could be violated if A and B are read from different replicas.
+- _Consistent prefix reads_ guarantees writes happening in a certain order will be seen in the same order.
+- Particularly hard for sharded databases, which have no global ordering of writes.
 
 ### Solutions for Replication Lag
+- Systems must be designed to handle the worst case of a replication lag becoming minutes or hours long.
+- Application code can provide stronger guarantees but it gets complex and easy to get wrong.
+- Could choose a database that provides strong consistency guarantee for replicas and supports ACID transactions.
+- NoSQL movement promoted eventual consistency had to be accepted for large-scale systems.
+- A new trend _NewSQL_ is a number of databases providing strong consistency with fault tolerance, high availability, and scalability.
+- Sometimes weaker consistency is better though since it usually means better resilience in network interruptions and lower overheads.
 
 ## Multi-Leader Replication
+- Primary downside to single-leader is if the leader goes down, no writes are accepted.
+- _Multi-leader_ is aka _active/active_ or _bidirectional_ replication and each leader simultaneously is a follower to the other leaders.
+- Synchronous multi-leader replication is basically just single-leader replication.
 
 ### Geographically Distributed Operation
+- Multi-leader is good for geographically distributed systems to minimize writes across distance.
+- Should be geographically distributed. Also increases tolerance of regional outages.
+- Networks are less reliant between regions than availability zones, so inter-region problems are better hidden.
+- Consistency is much weaker for multi-leader systems. Especially when there's a constraint on another write on another leader.
+- Less common than single-leader replication, but still suported by MySQL, Oracle, SQL Server.
+- Retrofitted into many databases
+- **Multi-leader replicatoin is dangerous territory that should be avoided when possible.**
 
 #### Multi-leader replication topologies
+- Most general is all-to-all topology, where every leader sends writes to every other leader.
+- Circular topology forwards writes (of its own and others) in a circle to the next.
+- Star topology is like a tree, also may pass others' writes.
 
 #### Problems with different topologies
+- Circular and star topologies can interrupt the flow of replication messages if just one node fails. Hard to re-configure automatically.
+- All-to-all topologies has a harder time enforcing causal order of events. Needs version vectors (see below).
+- Many multi-leader replication systems don't use good techniques for ordering updates. Developers need to know the pitfalls.
 
 ### Sync Engines and Local-First Software
+- Multi-leader works well is appropriate when an app needs to work while disconnected from the internet. One leader is in the cloud and the other is on the device.
 
 #### Real-time collaboration, offline-first, and local-first apps
+- Like Google Docs, each browser is like a leader
+- Uses a _sync engine_ software library. 
+- An _offline-first_ application allows a user to continue editing something offline.
+- _local-first software_ is not only offline-first but also meant to continue working even if online services permanently shut down. E.g. git.
 
 #### Pros and cons of sync engines
+- Sync engines rely on persistent state from the client with server communication moved to a background process
+- Advantages of a sync engine:
+  - Local data -> UI can respond much faster
+  - Allowing to work offline
+  - Programming model for frontend apps is simpler: all service calls require error handling, but with local data operations almost never fail.
+  - To get edits from other users, notifications need to be received. Sync engine + reactive programming.
+- Cons:
+  - Since the client needs all data downloaded in advance, not good if amount is excessively large.
+- _netcode_ is game-development equivalent.
 
 ### Dealing with Conflicting Writes
+- Biggest problem with multi-leader replication.
+- "Concurrent" just means writes weren't aware of the other when made, not necessarily that it happened at the same time.
 
 #### Conflict avoidance
+- E.g. all writes for a particular record go through the same leader.
+- Still a problem if a designated leader for a record is offline and a write has to process through another leader; breaks down if leader can change.
+- Another example: autoincrementing counter by `n` ensures always-unique IDs
 
 #### Last write wins (discarding concurrent writes)
+- Simplest.
+- Misleading, as if two writes are concurrent the timestamp order is essentially random.
+- Really means just one is randomly chosen to be the winner.
+- Consistency will be achieved at the cost of data loss.
+- Sometimes lost updates are not a problem, but if they are, another approach is needed.
+- Real-time clock can be used, but then very sensitive to clock synchronization. Solve using logical clocks.
 
 #### Manual conflict resolution
+- Conflict is stored as _sibling_ values, then correct one is picked and stored upon next read.
+- Used in CouchDB.
+- Suffers from problems:
+  - Asking users to manually merge is a lot of work for the developer and user. Often better to merge automatically than bother the user.
+  - Can have unexpected behavior / needs to be handled carefully.
+  - Multiple nodes concurrently resolving a conflict is a new conflict and add complexity.
 
 #### Automatic conflict resolution
+- Replicas _converge_ to the same state where they have processed the same set of writes.
+- Eventual consistency + convergence = _strong eventual consistency_
+- Different algorithms for different types of data:
+  - Text data: We know which characters were inserted or deleted from one version to the next, thus the merged result preserves insertions and deletions made in any siblings. Text edited at the same position can be ordered deterministically so all nodes get the same merged outcome.
+  - Collection (ordered or unordered): Again track only insertions and deletions.
+  - Counter (incrementing or decrementing): algorithm can tell how many increments and decrements happened on each sibling and add them together correctly.
+  - Map: Updates to the same key by applying one of the other conflict resolution algos depending on the value type.
+- Limits to what's possible, but still better and usually sufficient for applications.
 
-#### Conflict-free replicated datatypes and operational transformation
+#### Conflict-free replicated datatypes (CRDT) and operational transformation (OT)
+- For OT: if a node gets a concurrent operation on an operation of its own, it should be applied as if its own operation hadn't gone yet (previous version).
+- For CRDT: Each element (e.g. character in a string) has a unique, immutable ID which is used for determining positions of inerstions/deletions, instead of indices.
+- OT is most often used for real-time collaborative editing like Google Docs, whereas CRDTs are in distributed databases like Redis Enterprise, Riak, Azure Cosmos.
 
 #### Types of conflict
+- Conflicts can be unclear, like two database records that violate an application constraint (e.g. two bookings on the same room at the same time).
 
 ## Leaderless Replication
 
