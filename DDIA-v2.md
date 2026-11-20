@@ -947,9 +947,19 @@ SELECT ?personName WHERE {
 - MySQL keeps a separate replication log called the _binlog_ in addition to the WAL. PostgreSQL decodes the physical WAL into logical events.
 
 ### Problems with Replication Lag
-- _Read-scaling_ architecture encourages many followers to distribute high read load. Realistically only works with asynchronous replication.
+- _Read-scaling_ architecture encourages many followers to distribute high read load. 
+  - Realistically only works with asynchronous replication.
+- _Eventual consistency_ means if writes stop, followers will eventually catch up (but who knows how long).
 
 #### Reading your own writes
+- Writes sent to the leader might not make it to a follower that is then immediately read. Note this guarantee is only for the client that wrote, not everyone.
+- Can be implemented by:
+  - Anything the user can modify should be read from the leader/synchronous follower. Only effective if a small portion of data read is modifiable by user.
+  - Could just say "read from leader for a minute after an update made" or change the time based on the realtime lag if known.
+  - Client can hold onto the timestamp of its most recent write and use that to compare.
+- Even more difficulty if a user is accessing from multiple devices, and want to provide _cross-device_ read-after-write consistency:
+  - If using last-update timestamp, this metadata needs to be centralized.
+  - The same user across multiple regions may be routed to multiple regions.
 
 #### Regions and availability zones
 
