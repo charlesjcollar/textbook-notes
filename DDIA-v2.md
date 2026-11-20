@@ -889,24 +889,65 @@ SELECT ?personName WHERE {
 - If all followers are asynchronous, if a leader fails and cannot recover, writes not yet written to followers are lost. The only benefit here is that a leader can continue to process writes even if all followers have fallen behind.
 
 ### Setting Up New Followers
+- Hard when clients are constantly writing to the database.
+- Best to take a snapshot of leader, copy it to new follower, then follower requests all changes since the snapshot.
+- Follower too can grab the latest backup if periodic snapshots are stored.
 
 #### Databases backed by Object Storage
+- Less expensive, high durability.
+- Object stores also have a _conditional write_, i.e. a built in compare-and-set operation.
+- Much slower, and reads/writes have to be batched to reduce read/write costs.
+- Immutable objects make random writes in a large object very expensive.
+- Can sometimes use a tiered approach where less access data is on object storage.
+- A _Zero-disk architecture (ZDA)_ persist all data to object storage and use disks and memory just for caching. Used by WarpStream, Confluent Freight, Buf's Bufstream, and Redpanda Serverless
+  - Used by nearly every modern cloud data warehouse
+  - Used by Turbopuffer (vector search engine) and SlateDB (cloud-native LSM storage engine).
 
 ### Handling Node Outages
+- When a node goes down but is able to reboot eventually
 
 #### Follower failure: Catch-up recovery
+- Simple in concept: once it reconnects, just catch up based on last processed transaction from the log.
+- If many writes + long time offline, it can be a high load on both recovering follower and the leader.
+- If a leader deletes logs when all followers get them, it may have to hold on to logs for a long time if a follower is down for a long time.
 
 #### Leader failure: Failover
+- _Failover_ process means: a follower must be promoted to leader, clients need to send writes to the new leader, and followers start consuming changes from new leader.
+- Could be manual, but if automatic usually consists of steps:
+  - Determine the leader has failed, usually by a timeout sensed by multiple followers
+  - Choosing a new leader via election, or appointed by a previously established _controller node_. Best candidate is usually the most up-to-date one
+  - Then reconfigure the system to use the new leader, re-routing writes, and making sure if the old leader comes back up that it knows to step down to follower
+- Lots can go wrong:
+  - Writes can be lost in an async system, and there can be conflicting writes when the former leader joins back. Most common solution is to ditch old leader's unreplicated writes.
+  - Discarding writes can be dangerous if unexpected, e.g. an autoincrementing counter.
+  - _Split brain_ is when two nodes both think they are leaders and accept writes, and there's no process to resolve conflicts. Hard to detect and remediate.
+  - Determining the correct timeout for a dead leader. High leader turnover increases load on the system.
 
 ### Implementations of Replication Logs
 
 #### Statement-based replication
+- Leader logs every write request (_statement_), then sends statment log to its followers (e.g. INSERT, UPDATE, or DELETE). Can be problematic:
+  - Nondeterministic statements being re-executed.
+  - Autoincrementing or dependency on existing data must be replicated in the exact same order, challenging when multiple concurrently executing transactions.
+  - Statements that have side effects (e.g. triggers/stored procedures) unless side effects are absolutely deterministic.
+- Can work around the nondeterministic problems by replacing with the calculation result.
+- VoltDB uses this and requires transactions to be deterministic. Not used by many others.
 
 #### Write-ahead log shipping
+- WAL contains all info needed to restore state after a crash, thus works well for building a follower the same as the leader.
+- Used in PostgreSQL and Oracle.
+- WAL contains details of which bytes were changed in which disk blocks, so tightly coupled to the storage engine. Can't make a zero-downtime upgrade to a newer software version than leader.
 
 #### Logical (row-based) log replication
+- A _logical log_ is a sequence of records describing writes to the database table at the granularlity of a row:
+  - For insert: values of all columns
+  - For deletion: just enough data to identify the row
+  - For update: enough to uniquely identify the updated row
+- Multiple-row transactions include several logs, ending with a transaction-commited log.
+- MySQL keeps a separate replication log called the _binlog_ in addition to the WAL. PostgreSQL decodes the physical WAL into logical events.
 
 ### Problems with Replication Lag
+- _Read-scaling_ architecture encourages many followers to distribute high read load. Realistically only works with asynchronous replication.
 
 #### Reading your own writes
 
