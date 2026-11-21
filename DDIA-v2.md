@@ -1071,32 +1071,118 @@ SELECT ?personName WHERE {
 - Conflicts can be unclear, like two database records that violate an application constraint (e.g. two bookings on the same room at the same time).
 
 ## Leaderless Replication
+- AWS Dynamo, Riak, Cassandra, and ScyllaDB are leaderless.
+- Any replica can accept writes, either through a coordinator or from the client directly.
 
-### Writing tot he Database When a Node Is Down
+### Writing to the Database When a Node Is Down
+- Reads **and** writes are sent to multiple nodes.
+- When reading from multiple nodes, records need to have a version so client can pick the most up-to-date one.
 
 #### Catching up on missed writes
+- _Read Repair_: If a client sees a stale value, it can send an update to the behind replica.
+- _Hinted Handoff_: Another replica stores writes on behalf of the down replica in the form of _hints_, which is handed off when back online.
+- _Anti-entropy_: A background process periodically looks for differences between replicas. It's periodic and guarantees no order, so could be significant delay. Best used in addition to read-repair.
 
 #### Using quorums for reading and writing
+- If there are `n` replicas, every write must be confirmed by `w` nodes and read by `r` replicas so that `w + r > n`.
+- Values are usually configurable, e.g. to make reads faster set `r` to 1 (forcing writes to go to everyone).
+- If there are fewer available nodes than `w`, cannot process writes but can process reads.
+- If there are fewer available nodes than `r`, cannot process reads but can process writes.
+- Reads and writes are sent to multiple nodes in parallel.
 
 #### Understanding the limitations of quorum consistency
+- Can have `w + r ≤ n` which doesn't guarantee quorum but gives better availability and performance.
+- Still some edge cases to `w + r > n`:
+  - A node carrying a new values fails and is restored from a replica with an old value.
+  - During rebalancing when data is moved from one node to another, could be inconsistent views of which nodes hold a particular value.
+  - Reads that are concurrent with a write operation.
+  - If a write succeeded on one replica but not others, it technically fails but the one successful one isn't rolled back.
+  - Cassandra and ScyllaDB use real-time clocks to determine which value wins via last-write-wins.
+  - Two concurrent writes are still problematic.
 
 #### Monitoring staleness
+- In single-leader replication, can just monitor the replication lag.
+- For leaderless, monitoring is more difficult. Could do number of "hints" that a replica stores.
 
 ### Single-Leader Versus Leaderless Replication Performance
+- Single leader replication has stronger consistency guarantees impossible to promise with leaderless but the trade off is either:
+  - Read performance of the leader
+  - Potentially reading stale results
+- One replica becoming slow or unavailable has little impact on read or write response times with leaderless.
+- This works well with _gray failures_ when performance is degraded but not completely down.
+- Potential performance issues with leaderless:
+  - Hinted handoff causes additional load.
+  - Many replicas -> large quorums -> larger chance of hitting slow replicas.
+  - Large network outage disconnects a client from many replicas making it impossible to form a quorum.
+- Multi-leader can have better resilience than leaderless, at the cost of arbitrarily out-of-date reads.
+- In sum: quorum reads and writes provide a compromise of good fault tolerance and a high likelihood of reading up-to-date data.
 
 ### Multi-Region Operation
+- Leaderless replication is suitable for multi-region operations since it can handle concurrent writes, network interruptions, and latency spikes.
+- In Cassandra and ScyllaDB, a client performs a multi-region write by choosing a node in the local region, which becomes the coordinator node, and that node forwards the write to all replicas in the local region + one replica in every other region (and those replicas forward the write to all their other local replicas).
+- Various consistency levels can be picked: a quorum across all regions, a separate quorum in each region, or a quorum in just the local region.
+- Riak keeps communication between clients and nodes local to one region, so `n` si the number of replicas in one region. Cross-region replication is async in the background (similar to multi-leader replication).
 
 ### Detecting Concurrent Writes
+- Concurrent writes need detecting and fixing in leaderless as well. Conflicting writes can arrive in different orders on different nodes
+- Timestamps can be sent with the writes and then apply LWW, but still unknown if the last write took the earlier write into account or not.
 
 #### The happens-before relation and concurrency
-
-#### Concurrency, time, and relativity
+- An operation is _casually dependent_ if it builds on another operation, e.g. a incremented value.
+- Operations that are not casually dependent are technically concurrent!
+- The problem arises when there are **conflicting and concurrent** operations.
 
 #### Capturing the happens-before relationship
+- Algorithm for determining concurrent operations:
+  - Every key/record has a version number which increments upon every write to it.
+  - When a client reads a key, the server returns all siblings + last version number. **Clients must read a key before writing**.
+  - Clients must include last read version number when writing + merging together values received in the prior read.
+  - The response of a write request also returns all siblings, allowing to chain several writes.
+  - A write to a server can overwrite all values of that version number or less but must keep all higher version numbers.
+- A write with a version number says we can overwrite anything at or under that version.
+- A write with no version number cannot overwrite anything and will have to be merged upon a following read.
 
 #### Version vectors
+- When multiple replicas accept writes, need a version number per replica (as well as per key).
+- Each replica increments its own version number when processing a write, and keeps track of version numbers seen from other replicas.
+- The collection of version numbers from all replicas is a _version vector_.
+- Like single-leader, version vectors are sent to the clients on reads and should be sent back on subsequent writes.
+- Version vectors ensure data read from one replica and written to another replica is safe. Siblings might be created instead of overwrites, but no data is lost if merged correctory.
 
 # Chapter 7: Sharding
+
+## Pros and Cons of Sharding
+
+## Sharding for Multitenancy
+
+## Sharding of Key-Value Data
+
+### Sharding by Key Range
+
+#### Rebalancing key-range sharded data
+
+### Sharding by Hash of Key
+
+#### Hash module number of nodes
+
+#### Fixed number of shards
+
+#### Sharding by hash range
+
+#### Consistent hashing
+
+### Skewed Workloads and Relieving Hot Spots
+
+### Operations: Automatic Versus Manual Rebalancing
+
+## Request Routing
+
+## Sharding and Secondary Indexes
+
+### Local Secondary Indexes
+
+### Global Secondary Indexes
+
 # Chapter 8: Transactions
 # Chapter 9: The Trouble with Distributed Systems
 # Chapter 10: Consistency and Consensus
