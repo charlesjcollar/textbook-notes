@@ -1150,26 +1150,96 @@ SELECT ?personName WHERE {
 - Version vectors ensure data read from one replica and written to another replica is safe. Siblings might be created instead of overwrites, but no data is lost if merged correctory.
 
 # Chapter 7: Sharding
+- If there's too much data or writing for a single node to handle, data is split into _shards_ or _partitions_ and stored on different nodes.
+- Each record/row/document belongs to exactly one shard.
+- One node can contain copies of different shards for fault tolerance.
+- Shards are called _partition_ in Kafka, _range_ in CockroachDB, _region_ in HBase and TiDB, _vBucket_ in Couchbase, _vnode_ in Riak, _token-range_ in Cassandra, _tablet_ in Bigtable, YugabyteDB, and ScyllaDB.
+- In PostgreSQL, partitioning is splitting a large table into several files, while sharding splits a dataset across multiple machines.
+- Choice of sharding scheme is mostly independent from choice of replication scheme.
 
 ## Pros and Cons of Sharding
+- Pro: higher scalability via horizontal scaling.
+- Con: complicated, avoid sharding if a single node can handle workload.
+- A _partition key_ decides which shard a record goes to.
+- Partition key must be chose carefully. If predictable, looking up a shard from a record can scans across all shards.
+- Con: Sharding scheme is difficult to change.
+- Pro: works well for key-value data.
+- Con: Hard for relational data and data with secondary indexes.
+- Con: A write that needs to update multiple records on different shards requires a distributed transaction.
+- Sharding can be done on a single machine to make use of CPU parallelism.
 
 ## Sharding for Multitenancy
+- Cloud services may have multiple _tenants_ (i.e. customers), with each tenant having multiple users.
+- Sharding works well for multitenant:
+  - If one tenant does something computationally expensive, less likely to affect other tenants' performances.
+  - Better access control if datasets are physically separate.
+  - _Cell-based architecture_: services and storage for a set of tenants is grouped into a _cell_, and cells can run independently from each other, proving fault isolation.
+  - Per-tenant backup and restore allows restoring without affecting other tenants.
+  - Easier to comply with GDPR and other laws (like region-based residency laws for where data can be stored.)
+  - Gradual schema rollouts, one tenant at a time.
+- We're assuming that each tenant can fit on a single node... else we're back to sharding again for scalability.
+- Possible to have too much overhead for very small tenants where a whole separate shard is overkill.
+- Any features that connect data across multiple tenants are harder to implement.
 
 ## Sharding of Key-Value Data
+- The goal is to spread data **and** query load evenly aacross nodes.
+- Must be able to _rebalance_ load when a node is added or removed.
+- Unfair data or query load is called _skew_.
+- A shard with a disproportionately hig load is a _hot shard_ or _hot spot_.
+- A single key with a particularly high load is a _hot key_.
+- There must be an algorithm that takes input of the partition key of the record and tells us which shard contains that record.
 
 ### Sharding by Key Range
+- A contiguous range of partition keys can be assigned to each shard. E.g. an encyclopedia.
+- Range of keys might not be evenly spaced, thus shard boundaries need to adapt to data.
+- Boundaries can be chosen manually or automatically.
+  - MySQL (using Vitess) is manual.
+  - BigTable, HBase, MongoDB, CockroachDB, RethinkDB, and FoundationDB use automatic.
+  - YugabyteDB offers both.
+- Keys are stored sorted in each shard, making range scans easy.
+- A hot shard can develop if there are lots of writes to nearby keys. E.g. if the partition key is a timestamp, sharded by month, most writes would go to the current month's shard.
 
 #### Rebalancing key-range sharded data
+- When a database first starts, there are no key ranges to split into shards.
+- Can configure an initial set of shards (called _pre-splitting_) if you have an idea of what the key distribution will look like.
+- As data and write throughput increase, shards can split into two or more smaller shards.
+- Similarly, if large amounts of data are deleted, adjacent shards can be merged.
+- A hot shard can also be split even if data size is small.
+- Splitting a shard is expensive: requires rewriting new files. This risks overload since it's likely already under high load from clients.
 
 ### Sharding by Hash of Key
+- Best if you never care that partition keys are close to each other.
+- Hash function does not need to be cryptographically strong.
 
 #### Hash module number of nodes
+- `key % n = shard` where `n` is the current number of shards is fine until the number of shards needs to change. 
+- A rebalancing means many or most keys have to move around and is very inefficient.
 
 #### Fixed number of shards
+- Start with a high number of shards like 1000 and assign many shards to one node (e.g. 100).
+- Then during rebalancing, can just copy a few small shards from each node to the new node (or vice versa for a merge).
+- Choose a number of shards that is divisible by many factors.
+- Used by Citus (layer of PostgreSQL), Riak, Elasticsearch, Couchbase, and more.
+- Works well if can estimate number of shards needed. Can be hard if total size of the dataset is highly variable.
+- Resharding can be done but is expensive. Sometimes stops writing to reshard (i.e. required downtime.)
+- Very large shard sizes can result in expensive rebalancing and recovery from failure.
+- Very small shard sizes can incur too much overhead.
 
 #### Sharding by hash range
+- Combination of key-range and hash sharding so that each shard contains a range of hash-values rather than a range of keys.
+- As long as records in the range query have the same partition key, range queries can still be efficient in a hash-sharded database.
+- Used by YugabyteDB and DynamoDB, and it's an option in MongoDB. Cassandra and ScyllaDB use a variant:
+  - Number of nodes `n`
+  - The space of hash values is split into `x` number of ranges, where `x` is divisible by `n`. Boundaries between ranges is arbitrary (not necessarily equal).
+  - `x/n = y` ranges (at random) are assigned to a node. Imbalances between ranges' sizes tends to balance out.
+  - When a node is added, largest `y` ranges are split (at arbitrary points), with one half of the range remaining on its node and the other half moving to the new node.
 
 #### Consistent hashing
+- A _consistent hashing_ algorithm is a hash function that maps keys to a specified number of shards such that:
+  - Number of keys mapped to each shard is roughly equal.
+  - When number of shards changes, as few keys as possible are moved from one shard to another.
+- The idea is that instead of a small number of existing shards being split, a new node is instead assigned keys that were previously scattered across all other nodes. All the other keys in the other nodes should stay put.
+- Cassandra and ScyllaDB?
 
 ### Skewed Workloads and Relieving Hot Spots
 
