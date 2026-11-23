@@ -1242,10 +1242,39 @@ SELECT ?personName WHERE {
 - Cassandra and ScyllaDB?
 
 ### Skewed Workloads and Relieving Hot Spots
+- Data can be even, but certain data could be requested far more often than other data.
+- Defining shards on ranges of keys/hashes can put an individual hot key in a shard by itself.
+- Application level: add a random number to the end of the hot key to distribute to different shards. However, this adds a lot of overhead to not-hot-keys and reads have to combine results.
+- Can be hard if load changes over time, e.g. a viral social media post (getting hot then calming again).
+- Some complex systems/infrastructure have automated approaches. E.g. at Amazon there's is _heat management_ or _adaptive capacity_.
 
 ### Operations: Automatic Versus Manual Rebalancing
+- Both manual and automatic rebalancing, and sometimes hybrid (automatic suggest, requires admin commit, done in Couchbase and Riak).
+- DynamoDB can automatically add/remove shards to big increases/decreases in load in minutes.
+- Automatic shard management can be unpredictable and is expensive.
+- Shard splitting + high regular load + automatic failure detection could lead to a system thinking a node is dead when it really isn't, and could cause a cascading failure.
+- Safer to have a human in the loop. Also can preemptively balance if a surge in traffic is expected.
 
 ## Request Routing
+- _Request routing_ is similar to service discovery, and finds the correct node that has the data being written to or read from.
+- A few approaches at a high level:
+  - Clients can contact any node. The node being contacted can handle the request (if it contains the shard) or forwards the request to the appropriate node.
+  - Have a routing tier that's just a shard-aware load balancer.
+  - Clients must be aware of sharding.
+- Some key problems:
+  - Who decides on the sharding: simplest to have a single coordinator node, but that's hard to make fault tolerant (and also split brain problem).
+  - Whoever's doing the routing (node, routing tier, or client) needs to learn about changes in shard assignment.
+  - There's always some cutover period during a rebalance, and requests to the old node may be in flight.
+- Many distributed data systems rely on a coordation service like ZooKeeper or etcd for shard assignments. The coordination service maintains authoritative mapping of shards to nodes.
+  - Other actors like the routing tier can subscribe to zookeeper for information, to be updated upon changes.
+  - HBase and SolrCloud use Zookeeper.
+  - Kubernetes uses etcd.
+  - MongoDB has its own config server implementation (similar architecture.)
+  - Kafka, YugabyteDB, TiDB, and ScyllaDB have built-in Raft implementations for coordination.
+- Riak uses a _gossip protocol_ to disseminate changes in cluster state, but it is a weaker concensus protocol (and split brain is possible.)
+  - Leaderless databases tolerate it because consistency guarantees are weaker anyways.
+- When using a routing tier or sending requests to a random node, DNS is usually sufficient since it changes less frequently than shards.
+- Analytical databases use sharding, but queries usually need to aggregate and join data across many shards.
 
 ## Sharding and Secondary Indexes
 
