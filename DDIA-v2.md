@@ -1396,7 +1396,7 @@ SELECT ?personName WHERE {
 
 #### Multiversion concurrency control
 - To implement, the database must keep several committed versions of a row for various in-progress reading transactions.
-- Because the keeping of several versions of a row side by side, called _multiversion concurrency control_.
+- Because the keeping of several versions of a row side by side, called _multiversion concurrency control (MVCC)_.
 - How writes works in PostgreSQL:
   - Every transaction gets an always increasing transaction id (TID).
   - Any writes are tagged with the TID of the writer.
@@ -1414,7 +1414,17 @@ SELECT ?personName WHERE {
 - In sum, a transaction's data is visible to another transaction only if it committed before the subsequent transaction started, and the data is not marked for deletion.
 
 #### Indexes and snapshot isolation
+- Most common approach: each index entry will point to a version of a row that matches (either oldest or newest). Then, a query can iterate over the row's versions to find the latest visible one. If the GC removes an old row version no longer visible to any transaction, the corresponding index entry can also be removed.
+- CouchDB, Datomic, and LMDB use immutable B-trees.
+  - New copies of each page are created on write/update, with parent pages (up to the root) being copied and updated to point to the new versions of child pages.
+  - Pages not affected by the write are not copied and are shared with the new tree.
+  - Therefore write transaction creates a new B-tree root, and a particular root is a consistent snapshot of the database at the point in time it was created.
+  - Background GC and compaction processes are essential here.
+
 #### Snapshot isolation, repeatable read, and naming confusion
+- Many databases confuse the terms, have their own terms, or have different definitions of the same terms, because snapshot isolation isn't a concept in the SQL standard.
+- Nobody really knows what repeatable read isolation means.
+
 ### Preventing Lost Updates
 #### Atomic write operations
 #### Explicit locking
