@@ -1297,24 +1297,122 @@ SELECT ?personName WHERE {
 - DynamoDB supports both local and global secondary indexes.
 
 # Chapter 8: Transactions
+- A _transaction_ is a way for an application to group several reads and writes together into a logical unit.
+- A transaction ends in a _commit_ (success) or _rollback_ or _abort_.
+- Transactions eliminate partial failures.
+- Transactions greatly simplify the programming model.
+- Not every application needs transactions, and the tradeoff for transactions is better performance and higher availability. An application just needs to know which safety precautions it needs.
+
 ## What Exactly Is a Transaction?
+- The NoSQL movement included replication and sharding by default, but transactions were the casualty.
+- Believed that transactions were fundamentally unscalable and had to be abandoned by any large-scale system.
+
 ### The Meaning of ACID
+- Every system has its own exact definition of ACID.
+
 #### Atomicity
+- Something that cannot be broken into smaller parts.
+- In the context of ACID, atomicity has nothing to do with concurrency (that would be covered by isolation).
+- The idea is writes are grouped together in an atomic operation.
+- Atomicity makes retrying possible.
+
 #### Consistency
+- In the sense of ACID, it just means an application-specific notion of the database being in a "good state".
+- ACID consistency means data invariants are always true.
+  - If the invariants are true before starting a transaction, they should remain true whether the transaction commits or aborts.
+- Because some invariants are only enforceable by the code, consistency depends really on how the application uses the database.
+
 #### Isolation
+- Isolation in the context of ACID means concurrently executing transactions are isolated from each other.
+- _Serializability_ means each transaction can pretend that it is the only transaction running on the entire database. As if transactions all run _serially_ (one after another).
+- Serializability has a performance cost, so weaker isolation levels are often used.
+
 #### Durability
+- Promises data written will not be forgotten on hardware faults or database crashes.
+- Single-node databases implemented with a nonvolatile storage, and use an `fsync` call. Most have a write-ahead log or similar.
+- Data is often stored with a checksum too to detect corrupted data.
+- For a replicated database, durability can also mean data has been copied to a certain number of nodes.
+
 ### Single-Object and Multi-Object Operations
+- Atomicity and isolation describe what the database should do if a client makes several writes within the same transaction.
+- Multi-object transactions (multi-row) are often needed if several pieces of data need to be kept in sync.
+- Relational databases often use a `BEGIN TRANSACTION` and a `COMMIT` to denote a transaction.
+- **Many nonrelational databases don't have a way to group operations together.**
+
 #### Single-object Writes
+- Storage engines almost universally aim to provide atomicity and isolation at the level of a single object (e.g. key-value pair).
+  - Atomicity is implemented using a log for crash recovery.
+  - Isolation is implemented using a lock on each object.
+- Complex atomic operations like increments and conditional-writes are single-object operations, but not transactions in the usual sense.
+
 #### The need for multi-object transactions
+- Yes, often in the relational data model.
+- Secondary indexes are separate database objects.
+- Even in the document data model, denormalized data needs to be updated.
+- If not implemented in the database, it can be implemented in application code but error handling gets much more complicated.
+
 #### Handling errors and aborts
+- A database should rather abandon the transaction entirely then allow it to remain half-finished.
+- Leaderless replication is more of a "best effort" and relies on the application to rocover from errors.
+- Transactions should mean retryable, so developers should really try again instead of just bubbling the error up to the user.
+- Can be some problems though:
+  - The transaction could have actually succeeded but the ack was interrupted -> erronous retry.
+  - Retrying can make a problem worse if the error was due to overload or high contention between concurrent transactions.
+  - Worth only retrying on transient errors.
+  - Side effects outside the database may still happen even if aborted.
+  - If a client crashes while retrying, data can be lost at the client level.
+
 ## Weak Isolation Levels
+- Concurrency is only an issue if one transaction reads/writes data that is concurrently modified by another transaction.
+- Serialiability has a performance cost, so many systems offer weaker levels of isolation.
+- An attacker could use concurrency flaws by deliberately sending many concurrent requests.
+
 ### Read Committed
+- Two guarantees: you only see data that has been committed and overwrite data that has been committed.
+
 #### No dirty reads
+- A dirty read is when a transaction reads uncommitted data.
+- Useful because: seeing a database in a partially updated state can cause problems, and if a writing transaction rolls back, then any transaction that dirty read a value needs to roll back, potentially causing _cascading aborts_.
+
 #### No dirty writes
+- A dirty write is overwriting an uncommitted value.
+- Transactions running at the read-committed isolation level must prevent dirty writes.
+
 #### Implementing read-committed
+- Read-committed is the default setting for Oracle, PostgreSQL, SQL Server, and many other databases.
+- No-dirty-writes is implemented by using row-level locks, which are held on rows being updated in a transaction for the entire duration of the transaction.
+- For no-dirty-reads, using the same write-lock doesn't work well because one long-running write can hold up many read-only transactions.
+  - This is still implemented as such in IBM Db2 and Microsoft SQL Server.
+- Better: for every row written, the db remembers both the old committed value and the new mid-transaction value. While the new value isn't committed yet, other transactions simply get the old value.
+- There's another isolation level called _read uncommitted_ which prevents dirty writes but not dirty reads. Better performance and reduce the probability of lost updates.
+
 ### Snapshot Isolation and Repeatable Read
+- _Read skew_ can still happen under read-committed: if two values are being updated and both values are being read by another transaction, the second transaction may read one value before it was committed (thus getting the old value) and the other value after it was committed (the new value).
+- Read skew is an example of a _nonrepeatable read_, since the stale read would be correct upon retry.
+- This is a problem for operations that do large reads, such as backups or analytical queries and integrity checks, since there could be a weird mix of stale/old data and newly-updated data.
+- _Snapshot isolation_ is the idea that a transaction reads from a _consistent snapshot_ of the database, i.e. all data that was committed to the database at the start of the transaction.
+- Variants are supported by PostgreSQL, MySQL (with InnoDB engine), Oracle, SQL Server, BigQuery, and others.
+- Oracle, TiDB, and Aurora DSQL have snapshot isolation as their highest isolation level.
+
 #### Multiversion concurrency control
+- To implement, the database must keep several committed versions of a row for various in-progress reading transactions.
+- Because the keeping of several versions of a row side by side, called _multiversion concurrency control_.
+- How writes works in PostgreSQL:
+  - Every transaction gets an always increasing transaction id (TID).
+  - Any writes are tagged with the TID of the writer.
+  - All rows have an `inserted_by` field for the TID, and a `deleted_by` field for marking future deletions (since data needs to stick around for a bit).
+  - (A garbage collection process will remove any rows marked for deletion later.)
+  - An update is translated into an insert and delete.
+
 #### Visibility rules for obserbing a consistent snapshot
+- Continuing the algorithm for reading:
+  - The TID of the read determines which row versions are visible.
+  - At the start of each transaction, the database makes a list of all other TIDs in progress (which would be less than the current TID). All writes with those TIDs are ignored, even if that other transaction commits in the middle of this transaction.
+  - Any writes made after this TID are also ignored (TID of the write is higher.)
+  - Any writes made by aborted TIDs are ignored (this transaction could see them due to the garbage collector not yet getting to it.)
+  - All other writes are visible.
+- In sum, a transaction's data is visible to another transaction only if it committed before the subsequent transaction started, and the data is not marked for deletion.
+
 #### Indexes and snapshot isolation
 #### Snapshot isolation, repeatable read, and naming confusion
 ### Preventing Lost Updates
