@@ -1594,32 +1594,165 @@ SELECT ?personName WHERE {
 - Rate of aborts significantly affects overeal performance of SSI. Any transaction that reads/writes a lot is likely to come across conflicts and thus abort, so SSI requires read/write transactions to be fairly short.
 
 ## Distributed Transactions
+- Algorithms for concurrency control translate to multi-node transactions easily, i.e. achieving **isolation**
+- **Atomicity** is much harder for distributed transactions.
+- On a single node, the key moment for whether a tx commits or not is when the disk finishes writing the commit record.
+- Determining if a tx is committed or not is harder on a multinode tx: different nodes can disagree on concurrency conflicts, commit requests being lost over network (thus aborting after timeout), mid-commit crashes.
+- **Once a transaction is committed on one node, it is permanent because it's now viewable to reads.**
+- The _atomic commitment problem_ is the challenging of ensuring all nodes involved in a transaction either all commit or all abort.
 
-### Two-Phase Commit
+### Two-Phase Commit (2PC)
+- This algorithm achieves atomic transaction commit across multiple nodes.
+- Used internally in some databases and available to applications as XA transactions or WS-AtomicTransaction.
+- 2PC uses a _coordinator_ or _transaction manager_ which is a library in the application side (could also be some separate process/service).
+- The algorithm:
+  - Coordinator writes to the _participants_ (nodes needed in the tx), gets acks back
+  - Coordinator sends a _prepare_ request to each node in **phase 1**, asking if each are ready to commit. Nodes respond yes; if any respond `no`, then the transaction will be aborted.
+  - Coordinator sends the commit/abort in **phase 2**, gets acks back.
 
 #### A system of promises
+- A few more details:
+  - An application begins a distributed transaction by requesting a globally unique transaction id (tid) from the coordinator.
+  - Application begins single-node transactions on each participant. If anything goes wrong, coordinator or any participant can abort.
+  - When single-transactions are ready, coordinator sends the prepare request with the TID.
+  - When a participant replies `yes` to a prepare, it is promising to commit the transaction without error (including a crash, power failure, etc.) and **gives up the right to abort the transaction**, but does **not commit yet**.
+  - When the coordinator gets all the prepare replies, its abort/commit decision is written to a transaction log on disk in case of crashes (called the _commit point_).
+  - After the commit point, coordinator communicates to all participants. On failure, this request **must retry forever until it succeeds**.
+- Two crucial **points of no return**: when a participant votes yes (surrendering right to abort), and when the coordinator decides abort/commit.
 
 #### Coordinator failure
+- If failure before prepare requests, participants can safely abort. But after prepare requests, it must wait to hear back from the coordinator **and can do nothing else** (in this state the tx is _in doubt_ or _uncertain_).
+- Timeouts do not help here. Coordinator must recover, hence why written to a transaction log. If a coordinator cannot recover, an administrator must manually intervene.
+- In theory, participants could communicate among themselves to determine how each participant voted, but it's not technically part of the 2PC protocol.
 
 #### Three-phase commit
+- _Three-phase commit (3PC)_ attempts to make an atomic commit nonblocking, thus not getting stuck if a node fails.
+- 3PC assumes a network with bounded delay and bounded response times, else it cannot guarantee atomicity.
+- Better to replace a single-node coordinator with a fault-tolerant consensus protocol (see Chapter 10).
 
 ### Distributed Transactions Across Different Systems
+- Distributed transactions and 2PC provide important safety guarantees at the cost of operational problems, performance, and promising more than they can deliver.
+  - Often not implemented by cloud services due to potential operational problems.
+- Much of the performance cost in 2PC is due to the additional `fsync` operations and additional network round trip.
+- Before dismissing distributed transactions, there are two types:
+  - Database-internal distributed transactions: for dbs that use replication and sharding. Internal distributed transactions are supported by YugabyteDB, TiDB, FoundationDB, Spanner, VoltDB, Cassandra, and MySQL Cluster's NDB.
+  - Heterogeneous distributed transactions, for dbs from more than one vendor / database type (e.g. message broker).
+- Database-internal distributed transactions often work well, heterogeneous is more challenging.
 
 #### Exactly-once message processing
+- E.g. a message from a message queue is only acked if the database transaction was successfully committed.
+- Same idea on atomicity: we want to commit the ack and database write together, or abort them all.
+  - This ensures a message is effectively processed exactly once.
+- Only possible if all systems affected by the transaction are able to use the same atomic commit protocol.
 
 #### XA transactions
+- _X/Open XA (eXtended Architecture)_ is a standard for implementing 2PC across heterogeneous technologies. Supported in many traditional databases like PostgreSQL, MySQL, Db2, SQL Server, and Oracle, and message brokers including ActiveMQ, HornetQ, MSMQ, and IBM MQ.
+- It is a C API for interfacing with a transaction coordinator. Java EE implements this with the Java Transaction API (JTA) and supported by JDBC and JMS.
+- An application must use a network driver / client library when communicating with participant databases / messaging services.
+- The application driver will call the XA API to determine if an operation is part of a distributed transaction, then sends necessary information to the database.
+- The driver also exposes callbacks for the coordinator for preparing, committing, or aborting.
+- The transaction coordinator implements the XA API. Often a library in the same process as the application.
+- Still run into the same issues if a coordinator dies.
+  - The service with the coordinator must restart so it can commit/abort each transaction.
+  - Only the coordinator can use the database driver's XA callbacks; the database cannot contact the coordinator directly (communication goes through the client library/driver).
 
 #### Holding locks while in doubt
+- Transactions acquire exclusive locks on rows they modify, which means no other transaction can modify those rows (or potentially even read those rows).
+- In-doubt transactions can block large parts of an application if stuck for a while.
 
 #### Recovering from coordinator failure
+- Some transactions still end up _orphaned_, when a recovered coordinator cannot decide the outcome for whatever reason. It requires admin decisions and potentially a lot of manual effort.
+- Many XA implementations have an emergency _heuristic decision_ which allows a participant to unilaterally decide to abort or commit an in-doubt transaction without a definitive decision from teh coordinator.
+  - They're only intended for getting out of catastrophic situations since they will probably break atomicity.
 
 #### Problems with XA transactions
+- A single-node coordinator is a single point of failure for the entire system.
+- A single-node coordinator is fully dependent on local disk.
+- The coordinator could be highly available and replicated, but there's still the problem that there's no way for the coordinator and participants to communicate with each other directly (they must go through the database drivers in the application code.)
+  - So therefore even if the coordinator were replicated, the application code then becomes the single point of failure.
+- Since XA needs to be compatible with many data systems, it's a "lowest common denominator".
+  - It cannot detect deadlocks across systems.
+  - It does not work with SSI since it cannot identify conflicts across systems.
 
 ### Database-Internal Distributed Transactions
+- Supported by CockroachDB, TiDB, Spanner, FoundationDB, YgabyteDB, and Kafka (and others).
+- Many use 2PC and avoid the problems of XA since they don't suffer from lowest-common-denominator.
+- Biggest problems in XA can be solved with:
+  - Replicating the coordinator, with automatic failover to another coordinator.
+  - Direct communication between coordinator and data shards (sans intermediary application code).
+  - Replicating participating shards to reduce the risk of aborting a transaction due to a fault in one shard.
+  - Coupling atomic commitment protocol with a distributed concurrency control that supports deadlock detection and consistent reads across shards.
+- Consensus algorithms are used to replicate coordinator and shards.
+- Snapshot isolation and serializable sapshot isolation are possible across shards (depends on system).
 
 ### Exactly-Once Message Processing Revisited
+- Distributed transactions aren't necessary for exactly-once semantics. 
+- Assuming every message has a unique ID (MID) and the database has a table of processed MIDs:
+  - When beginning to process a message, check the database for the MID and don't process the message if present (ack and drop).
+  - Else, start a transaction on the database, add the message id to the table, do whatever other writes, then commit.
+  - After committing to the database, ack to the broker.
+  - After acking is successful, we can delete the MID from the database (no worries anymore of retry).
+- Can crash at many points and still work:
+  - Crash before database transaction commit? Tx is aborted and message broker will retry.
+  - Crash after commit but before ack? Message broker may try again but application will drop and ack.
+  - Crash after ack but before MID table deletion? Just left with an old record that does no harm.
+  - If a message retry before db tx is aborted, a uniqueness constraint on the table of MIDs should prevent double insertion/processing.
+
+## Summary
+
+| **Isolation level** | **Dirty reads** | **Read skew** | **Phantom reads** | **Lost updates** | **Write skew** |
+| ---                 | ---             | ---           | ---               | ---              | ---            |
+| Read uncommitted    | ❌ Possible      | ❌ Possible   | ❌ Possible       | ❌ Possible       | ❌ Possible    |
+| Read committed      | ✅ Prevented     | ❌ Possible   | ❌ Possible       | ❌ Possible       | ❌ Possible    |
+| Snapshot isolation  | ✅ Prevented     | ✅ Prevented  | ✅ Prevented      | ❓ Depends        | ❌ Possible    |
+| Serializable        | ✅ Prevented     | ✅ Prevented  | ✅ Prevented      | ✅ Prevented      | ✅ Prevented   |
+
 
 # Chapter 9: The Trouble with Distributed Systems
+
+## Faults and Partial Failures
+
+## Unreliable Networks
+### The Limitations of TCP
+### Network Faults in Practice
+### Fault Detection
+### Timeouts and Unbounded Delays
+#### Network congestion and queueing
+#### Variability of network delays
+### Synchronous Versus Aysnchronous Networks
+#### Can we not simply make network delays predictable?
+#### Combining circuit switching and packet switching
+
+## Unreliable Clocks
+### Monotonic Versus Time-of-Day Clocks
+#### Time-of-day clocks
+#### Monotonic clocks
+### Clock Synchronization and Accuracy
+### Relying on Synchronized Clocks
+#### Timestamps for ordering events
+#### Clock readings with a confidence interval
+#### Synchronized clocks for global snapshots
+### Process Pauses
+#### Providing response time guarantees
+#### Limiting the impact of garbage collection
+
+## Knowledge, Truth, and Lies
+### The Majority Rules
+### Distributed Locks and Leases
+#### Fencing off zombies and delayed requests
+#### Fencing off multiple replicas
+### Byzantine Faults
+#### Uses of Byzantine fault tolerance
+#### Weak forms of lying
+### System Model and Reality
+#### Defining the correctness of an algorithm
+#### Distinguishing between safety and liveness
+#### Mapping system models to the real world
+### Formal Methods and Randomized Testing
+#### Model checking and specification languages
+#### Fault injection
+#### Deterministic simulation testing
+
 # Chapter 10: Consistency and Consensus
 # Chapter 11: Batch Processing
 # Chapter 12: Stream Processing
