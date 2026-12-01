@@ -1709,13 +1709,38 @@ SELECT ?personName WHERE {
 
 
 # Chapter 9: The Trouble with Distributed Systems
+- So many ways things can go wrong in a distributed system.
 
 ## Faults and Partial Failures
+- If there's a hardware problem, the consequence is usually a total sytem failure (e.g. kernel panic).
+- Crashes are by design because it's preferable to trying to debug a fuzzy result.
+- Faults occur much more frequently in distributed systems and cannot be ignored.
+- A _partial failure_ is when some parts of the system are broken in an unpredictable way while others are working just fine.
+- Partial failures are nondeterministic, unpredictable, and sometimes silent.
+- If a system can handle partial failures, lots of things are possible (e.g. rolling upgrades).
 
 ## Unreliable Networks
+- Our distributed systems are shared-nothing systems: many machines connected by a network. Replication across machines makes the system reliable.
+  - Each machine has its own disk and memory, private to that machine.
+  - Machines only communicate over the network (with other machines or storages).
+- Over a network, except when an ack is received, a sender doesn't know if the recipient got the packet or processed it correctly.
+
 ### The Limitations of TCP
+- TCP does detect packet corruption, ensure order, retrasmit lost packets, and handle congestion control.
+- But if an ack was not received by sender, TCP cannot guarantee anything.
+- TCP's deduplication and retransmission apply to only a single connection, and loses all state if an application reconnects.
+- Though it cannot promise much, TCP does still handle so much of the necessary work for operating over a network, and handles many faults by itself.
+
 ### Network Faults in Practice
+- They are surprisingly common, even in controlled environments.
+- Even in a single datacenter, packet delays can be over a minute, so we have to assume messages might be delayed arbitrarily.
+- A fault may occur in just one direction (A can send to B, but not in reverse).
+- Weird things can happen if network faults are not defined and tested.
+- Note that handling network faults doesn't necessarily mean tolerating them, but rather knowing how software will react to network problems.
+
 ### Fault Detection
+
+
 ### Timeouts and Unbounded Delays
 #### Network congestion and queueing
 #### Variability of network delays
