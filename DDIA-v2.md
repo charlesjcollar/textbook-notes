@@ -1739,14 +1739,41 @@ SELECT ?personName WHERE {
 - Note that handling network faults doesn't necessarily mean tolerating them, but rather knowing how software will react to network problems.
 
 ### Fault Detection
-
+- Need to know if a node is faulty for load balancing, replication, etc.
+- Sometimes we know explicitly a node is dead like if the process fails on the machine but the machine is still connected, it wouldn't be listening on the port, or even the machine can send a message out to the other nodes preemptively (e.g. HBase).
+- Sometimes can look at the network switches if you control the network.
+- A router may reply with an ICMP Destination Unreachable packet (though routers have same limitations as other network participants).
+- In general though, you assume you will get no reponse and other participants will have to declare the node dead.
+  - Setting this configuration is finding a balance between too many false positives and waiting too long.
 
 ### Timeouts and Unbounded Delays
+- Prematurely delaring a node dead not only incurs a performance impact (transferring responsibilities, spinning up a new node all affect the other nodes) but can also result in an action being performed twice or causing consistency problems.
+- Asychronous networks have _unbounded delays_: trying to deliver packets as fast as possible but no upper limit on time for a packet to arrive.
+  - Also most server implementations cannot guarantee requests will be handled within a maximum time.
+- A single transient spike in round-trip times can result in false-positive failure detection.
+
 #### Network congestion and queueing
+- Network switches have queues which can slow down and also drop packets if the queue fills up.
+- Destination machines have queues as well to wait until the CPU can process the packet.
+- Virtual environments have more variable since multiple virtual machines (VMs) take turns on the CPU.
+- Sending TCP socket can also hold packets while exponentially backing off.
+- Applications don't see the underlying TCP retries, so a lost packet might get through but much slower.
+
 #### Variability of network delays
+- In multitenant environments (datacenters, the cloud, the internet) the sharing of resources means a noisy neighbor can saturate a network and slow you down.
+- Often timeouts are chosen experimentally after some measuring.
+- A system can also continually measure reponse times and their variability (_jitter_) and automatically adjust timeouts. Done in Phi Accrual failure detector used in Akka and Cassandra.
+
 ### Synchronous Versus Aysnchronous Networks
+- A synchronous network establishes a _circuit_, a fixed, guaranteed amount of bandwidth between two callers for a duration. They have a bounded delay since there's no queueing and end-to-end latency is fixed.
+
 #### Can we not simply make network delays predictable?
+- Packet switching is optimized for bursty traffic, i.e. most requests, and for when the amount of data is variable. E.g. guessing too low of a bandwidth for sending a large file would take forever.
+- Packet switching better utilizes hardware: cheaper, and data moves faster overall.
+- Circuits are good only for audio or video, which transfers a fairly constant amount of data for a set duration.
+
 #### Combining circuit switching and packet switching
+- Hybrid models exist, not really used in practice.
 
 ## Unreliable Clocks
 ### Monotonic Versus Time-of-Day Clocks
