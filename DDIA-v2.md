@@ -1816,12 +1816,41 @@ SELECT ?personName WHERE {
 - Logical clocks (as opposed to time-of-day and monotonic _physical_ clocks) are safer for ordering events, as they only order events relatively.
 
 #### Clock readings with a confidence interval
+- Precision of a clock does not mean it has the same accuracy (it probably doesn't).
+- Makes more sense to think of a point of time as a range of times within a confidence interval.
+- E.g. 95% confident the time is between `a` and `b`
+- Can be calculated based on expected drift since the last sync + NTP server's uncertainty + network round trip.
+- Often confidence ranges aren't exposed. Google Spanner's TrueTime API and Amazon's ClockBound report confidence interval. They return two values, and earliest and a latest.
+
 #### Synchronized clocks for global snapshots
+- Snapshot isolation across a distributed/sharded system needs some point in time.
+- Spanner uses a confidence interval: if two events each have a timestamp interval, they are only definitely sequential if there's no overlap in the intervals.
+  - Also waits for the length of the confidence interaval before committing a read/write transaction, ensuring no overlapping events are still processing.
+  - All this means clocks should be a synchronized as possible.
+- YugabyteDB can leverage ClockBound when running on AWS.
+
 ### Process Pauses
+- Creates problems when code relies on something to **execute** within a certain time. 
+- E.g. if a statement should execute if a duration is under 10 seconds, it could enter into that if block (was under 10 seconds), process pause, then execute the statement (now after 10 seconds).
+- Many reasons a process could pause for a long time: CPU core contention, garbage colection, VM suspension, closing the lid on a laptop, waiting on I/O, memory page swapping, `SIGSTOP`.
+- Similar to writing multithreaded code, but those tools (mutexes, semaphores, atomic counters, etc.) don't work on distributed systems because there's no shared memory.
+- A node in a distributed system must assume it can be stopped at any time for any length of time.
+
 #### Providing response time guarantees
+- _Real-time_ systems must respond quickly and predictably to inputs, like controls of vehicles, etc.
+- Real-time systems must respond by a certain deadline.
+- A real-time system needs a real-time operaitng system (RTOS), and limits languages and libraries available.
+- Simply not appropriate or economical for most systems.
+
 #### Limiting the impact of garbage collection
+- GC pauses can be avoided by using a language without a GC.
+- Languages with GC can minimize its impact by using pools to store and reuse objects.
+- Can also treat GC like planned outages and notify other nodes.
+- Could also just use the GC for short-lived objects, and to just restart processes periodically before they accumulate too many long-lived objects.
 
 ## Knowledge, Truth, and Lies
+
+
 ### The Majority Rules
 ### Distributed Locks and Leases
 #### Fencing off zombies and delayed requests
