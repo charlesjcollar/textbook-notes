@@ -1943,6 +1943,44 @@ SELECT ?personName WHERE {
 - There can still be nondeterministic elements due to programming language implementations (like iterating over a hash collection). Resource limits (e.g. memory) are also nondeterministic.
 
 # Chapter 10: Consistency and Consensus
+
+## Linearizability
+### What Makes a System Linearizable
+### Relying on Linearizability
+#### Locking and leader election
+#### Constraints and uniqueness guarantees
+#### Cross-channel timing dependencies
+### Implementing Linearizable Systems
+### The Cost of Linearizability
+#### The CAP theorem
+#### The unhelpful CAP theorem
+#### Linearizability and network delays
+
+## ID Generators and Logical Clocks
+### Logical Clocks
+#### Lamport timestamps
+#### Hybrid logical clocks
+#### Lamport/hybrid logical clocks versus vector clocks
+### Linearizable ID Generators
+#### Implementing a linearizable ID generator
+#### Enforcing constraints using logical clocks
+
+## Consensus
+### The Many Faces of Consensus
+#### Single-value consensus
+#### Compare-and-set consensus
+#### Shared logs as consensus
+#### Fetch-and-add as consensus
+#### Atomic commitment as consensus
+### Consensus in Practice
+#### Using shared logs
+#### From single-leader replication to consensus
+#### Subtleties of consensus
+#### Pros and cons of consensus
+### Coordination Services
+#### Allocating work to nodes
+#### Service discovery
+
 # Chapter 11: Batch Processing
 # Chapter 12: Stream Processing
 # Chapter 13: A Philosophy of Streaming Systems
