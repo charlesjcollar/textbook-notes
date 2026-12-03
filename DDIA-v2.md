@@ -1849,23 +1849,98 @@ SELECT ?personName WHERE {
 - Could also just use the GC for short-lived objects, and to just restart processes periodically before they accumulate too many long-lived objects.
 
 ## Knowledge, Truth, and Lies
-
+- Algorithms are all we can rely on in distributed systems to prove certain behavior is happening.
 
 ### The Majority Rules
+- A node cannot trust its own judgement of a situation (e.g. process paused, other nodes declare it dead).
+- Many distributed algorithms rely on a quorum for decisions, like declaring another node dead.
+- Often a quorum is just the absolute majority (more than half the nodes).
+
 ### Distributed Locks and Leases
+- Used when a system requires there to be only one of some thing, like a database shard leader, lock on a record being updated, which node should process an input file, etc.
+- It's possible that a process pause can result in two nodes believing they hold the lease.
+- It's possible too that one node gets the lease and writes to something, but the write takes so long in the network that another node had gotten the lease and written before that first write actually arrives.
+
 #### Fencing off zombies and delayed requests
+- A _zombie_ is a former leaseholder that still thinks its the leaseholder.
+- Zombies cannot be fully avoided, so we ensure damage control via _fencing off_ the zombie.
+  - Can be done via _shoot the other node in the head (STONITH)_, where the zombie is disconnected or shut down, but doesn't work if the issue is large network delays (could result in all nodes shutting each other down).
+  - Better to use a _fencing token_, a monotonically increasing number on each lock granted. This requires the storage engine to reject any writes with expired/old tokens. 
+  - In ZooKeeper this can be the transaction ID or node version. In etcd, the revision number. FencedLock API in Hazelcast has an explicit fencing token.
+  - The receiving storage engine can also only accept writes from node `a` if no other node has written to the object since `a` last read. AWS S3 calls it _conditional writes_, Azure Blob Storage calls it _conditional headers_, and GCS calls it _request preconditions_.
+
 #### Fencing off multiple replicas
+- A lock service is overkill if only writing to one storage service that supports conditional writes (lease assignment can be implemented directly on that storage service.)
+- Fencing token is useful too for multiple services/replicas to ensure a zombie is fenced off on all of them.
+  - Consistency, with the help of read repair or anti-entropy, can be ensured by writing to a quorum of nodes with a fencing token.
+
 ### Byzantine Faults
+- A node could lie and send a fake fencing token. This makes the situation much harder.
+
 #### Uses of Byzantine fault tolerance
+- A _Byzantine fault-tolerant system_ operates correctly even if some nodes are malfunctioning, or if malicious attackers are interfering.
+- Really only relevant in areas with high radiation (e.g. space), or systems where participants may try to cheat/defraud others (e.g. blockchain), or peer-to-peer networks.
+- Protocols for making systems Byzantine fault-tolerant are expensive, so usually we can assume safety/security through general datacenter practices.
+- Not the same as validating/santizing inputs from the internet, since the server we control has ultimate authority.
+- A bug in the software cannot be saved/prevented/isolated with a Byzantine fault-tolerant algorithm.
+- The algorithms cannot protect from security compromises or attacks either, since if an attacker can compromise one node, they can probably compromise all nodes.
+
 #### Weak forms of lying
+- Could still be invalid messages due to bugs, hardware issues, or misconfiguration resulting in "weak lying", and it's worth trying to protect against them.
+
 ### System Model and Reality
+- A _system model_ is an abstraction to describe an algorithm's assumptions on the system.
+- System models for timing assumptions:
+  - _Synchronous model_ is when we can assume bounded network delay, bounded process pauses, and bounded clock error. Almost never realistic.
+  - _Partially synchronous model_ behaves ilke a synchronous msystem most of the time, but not always. Realistic for many systems.
+  - _Asynchronous model_ no timing assumptions can be made, and there's no clock even.
+- System models for node failures:
+  - _Crash-stop faults_ or _fail-stop_ an algorithm can assume a node fails only crashing, and it's then gone forever.
+  - _Crash-recovery faults_ assumes a node can crash any time, and maybe will start responding again. Thus assuming nodes have some stable storage preserved across crashes.
+  - _Degraded performance and partial functionality_ builds on crash-recovery with including cases of simply slowing down so no real work can get done (health checks may work fine). These cases are also caled _limping node_, _gray failure_, or _fail-slow_. Related is when a process stops doing everything it's supposed while still doing some things it's supposed to.
+  - _Byzantine (arbitrary) faults_ where a node can do anything, including try to deceive/trick other nodes.
+- Usually a system is **partially synchronous with crash-recovery faults**.
+
 #### Defining the correctness of an algorithm
+- Describe correctness in properties we want:
+  - Uniqueness: no two requests for a fencing token return the same value.
+  - Monotonic: A token requested **and** completed before another will be less than the later one.
+  - Availability: A node that requests a fencing token and doesn't crash eventually receives a response.
+
 #### Distinguishing between safety and liveness
+- A _safety_ property is that nothing bad happens. If violated, we can find the point in time it was broken. A violation cannot be undone. Safety properties should **always** hold.
+- A _liveness_ property is that something good eventually happens. It may not hold at a certain point in time, but we hope it may be satisfied in the future.
+- Uniqueness and monotonic sequences are safety properties, while availability is a liveness property.
+
 #### Mapping system models to the real world
+- We can reason about an algorithm by assuming a system model is partial synchronous with crash-recovery faults, but in reality some promises may not hold, like never having data corrupted upon a crash, or never misconfiguring, or no bugs.
+- We can reason on more problems happening, but the reasoning becomes more complex.
+- Sometimes just need to let a human operator clean up the mess if something we thought was impossible happens.
+
 ### Formal Methods and Randomized Testing
+- Best to combine formal, theoretical analysis with empirical testing to verify implementations.
+
 #### Model checking and specification languages
+- An algorithm specification is written in a purpose-built language which focus on behavior rather than code implementation details.
+- Model checkers then verify invariants hold across all of an algorithm's states by systematically trying all the things that could happen.
+- They can't cover all possible states (since there are infinite), but they encourage reducing an algorithm's model to an approximation that can be fully verified, and can find nonobvious bugs.
+
 #### Fault injection
-#### Deterministic simulation testing
+- _Fault injection_ verifies an implementation by injecting faults into a running system's environment, like network failures, machine crashes, disk corruption, and paused processes.
+- Often referred to as _chaos engineering_ when done in production.
+- To do this: deploy system with fault injection coordinators and scripts. Coordinators decide what faults to execute and when to execute, whiel local/remote scripts iject faults into individual nodes/processes.
+- Easier to adopt a fault injection framework like Jepsen to simplify the process.
+
+#### Deterministic simulation testing (DST)
+- A simulation that runs a large number of randomized executions.
+- Network communication, I/O, and clock timing are replaced with mocks controlled by the simulator to incite certain timings and failure scenarios.
+- This is great too because failed tests are easily reproducable.
+- One of three strageties is adoped to make code deterministic:
+  - Application-level: system that is built from the ground up to make it easy to execute code deterministically.
+  - Runtime-level: and introduce determinism by forcing all asynchronous code to run sequentially (on a single thread).
+  - Machine-level: Makes a machine respond to all normally nondeterministic calls with deterministic responses.
+- Benefits: can run faster than wall-clock time by simulating netowkr latency/timeouts without actually having to wait that long.
+- There can still be nondeterministic elements due to programming language implementations (like iterating over a hash collection). Resource limits (e.g. memory) are also nondeterministic.
 
 # Chapter 10: Consistency and Consensus
 # Chapter 11: Batch Processing
