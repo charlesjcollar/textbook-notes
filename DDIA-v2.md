@@ -1776,12 +1776,45 @@ SELECT ?personName WHERE {
 - Hybrid models exist, not really used in practice.
 
 ## Unreliable Clocks
+- Clocks measure duration and points in time.
+- Every machine has its own clock.
+
 ### Monotonic Versus Time-of-Day Clocks
+- Both measure time but serve different purposes.
+
 #### Time-of-day clocks
+- Current date and time according to a calendar. Aka _wall-clock time_.
+- Synchronized with the _Network Time Protocol (NTP)_, a group of servers that get their time from an accurate source like a GPS receiver.
+- Because of synchronizing, time-of-day clocks can, in theory, jump back in time if the local clock is found to be too far ahead of the NTP server.
+
 #### Monotonic clocks
+- Better for measuring duration, since it's always guaranteed to move forward.
+- Monotonic clock values between two machines mean nothing. Separate CPUs in the same machine may not be synchronized and have their own monotonic clocks, so guarantee of monotonicity should be taken with a grain of salt
+- NTP can adjust the rate of the monotonic clock up to 0.05%, called _slewing_, if the computer's clock is moving too fast or slow.
+
 ### Clock Synchronization and Accuracy
+- Drift can be substantial, but several milliseconds or more.
+- Being forcibly reset from an NTP server means time suddenly jumps backwards or forwards to the applications.
+- Accidental disconnection (e.g. firewall) from NTP servers means drift can become large.
+- NTP synchronization is only as good as the network delay.
+- NTP servers can be wrong (clients can mitigate by querying several servers).
+- Leap seconds.
+- In VMs, the hardware clock is virtualized, and applications see the clock suddenly jump forward after a VM is paused.
+- Phones and other devices can have users manually set clocks, so they can't be trusted.
+- High accuracy clock synchronization is possible if resources are sufficient, down to 100 microseconds.
+
 ### Relying on Synchronized Clocks
+- Like networks, we can assume clocks usually behave but need to handle faults.
+- Can be easily unnoticed since it takes time to drift where it's noticeable.
+
 #### Timestamps for ordering events
+- Timestamps from local machines (including nodes in a distributed database) should not be relied upon for ordering writes/events. Using last-write-wins here can result in node inconsistencies.
+- Cassandra and ScyllaDB use client clock's timestamp + LWW policy. Problematic:
+  - A node with a slow clock is unable to overwrite values previously written by a node with a faster clock.
+  - Unable to distinguish between quick sequential writes and actual concurrent writes.
+  - Two writes can be recorded on two nodes with the exact same timestamp.
+- Logical clocks (as opposed to time-of-day and monotonic _physical_ clocks) are safer for ordering events, as they only order events relatively.
+
 #### Clock readings with a confidence interval
 #### Synchronized clocks for global snapshots
 ### Process Pauses
