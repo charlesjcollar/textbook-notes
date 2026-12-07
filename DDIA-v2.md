@@ -1943,9 +1943,31 @@ SELECT ?personName WHERE {
 - There can still be nondeterministic elements due to programming language implementations (like iterating over a hash collection). Resource limits (e.g. memory) are also nondeterministic.
 
 # Chapter 10: Consistency and Consensus
+- Replication is one of the best tools for fault tolerance, but can lead to inconsistencies. At a high level, a replicated system can achieve:
+  - Eventual consistency: the application developer must expect inconsistencies. Better performance and availability.
+  - Strong consistency: at a performance and availability cost, the application developer can expect consistency.
 
 ## Linearizability
+- A replicated (multi-node) database that behaves like a consistent single-node database would be considered to have achieved _linearizability_.
+- A linearizable system makes it look like all operations are atomic.
+- As soon as one client successfully completes a write, all reading clients must be able to see the value just written.
+- Linearizability can also be seen as a _recency guarantee_.
+
 ### What Makes a System Linearizable
+- Think of it as operations being over the course of an interval, when the operation starts and when it ends:
+- If a read operation by some client on `x` finishes before a write operation by another client on `x` starts, it should read the old value. (No overlap)
+- If a read operation by some client on `x` starts after a write operation by another client on `x` finishes, it should read the new value. (No overlap)
+- If a read operation by some client on `x` starts during the write operation by another client on `x`, it can read either the old value or new value, regardless of when the read operation ends (it may end before or after the writing client finishes). The read and write operations are concurrent.
+  - Furthermore, we expect `x` at some point in time to atomically flip to the new value, thus all reads by any clients must get the new value after the flip.
+- Weaker consistency models for linearizability are read-after-write consistency, monotonic reads, and consistent prefix reads.
+
+#### Linearizability Versus Serializability
+- Serializability is an isolation level of transaction, regarding transactions that read and write multiple rows. Guarantees that transactions behave as if they executed in some serial order. Stale reads are allowed by serializability alone.
+- Linearizability is a guarantee on reads and writes of an individual object/record. Has nothing to do with write skew or phantoms. It's a recency guarantee: if one operation finishes before another starts, the later operation must observe the state at least as new as the earlier operation.
+- _Strict serializability_ or _strong one-copy serializability (strong-1SR)_ is the combination of both serializability and linearizability.
+- Spanner and FoundationDB offer strict serializability. CockroachDB provides serializability and some recency guarantees shy of linearlizability.
+- Consistency level (up to linearizability) and isolation level (up to serializability) can be chosen largely independently of one another.
+
 ### Relying on Linearizability
 #### Locking and leader election
 #### Constraints and uniqueness guarantees
