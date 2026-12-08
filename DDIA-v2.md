@@ -1969,14 +1969,53 @@ SELECT ?personName WHERE {
 - Consistency level (up to linearizability) and isolation level (up to serializability) can be chosen largely independently of one another.
 
 ### Relying on Linearizability
+
 #### Locking and leader election
+- Any system that uses single-leader replication needs one and only one leader, using a lease.
+- Coordination services like ZooKeeper and etcd are usually used. Libraries like Apache Curator can provide correct implementation of leases and leader election on top of ZooKeeper.
+- Distributed locking can also be used for distributed databases, locking a disk page.
+
 #### Constraints and uniqueness guarantees
+- Linearizability is required for uniqueness constraints.
+- Similarity for other data constraints like requiring a balance never goes negative.
+
 #### Cross-channel timing dependencies
+- Linearizable can be important if a piece of data is needed in the storage system so another service can use it. A race condition can occur if the other service needs that data but it's not there yet.
+- E.g. a notification happens on a phone for a post that's missing when queried on a lagging replica.
+
 ### Implementing Linearizable Systems
+- A single-leader replication system is potentially linearizable if reads and writes go through the leader. With asynchronous replication, failover can result in data loss though, violating durability and linearizability.
+- Consensus algorithms don't guarantee all operations are linearizable, e.g. if it allows reads on a node without checking that it is still the leader.
+- Multi-leader replication is not linearizable since they process concurrent writes on multiple nodes. They require conflict resolution.
+- Leaderless replication (quorums) is probably not linearizable, due to race conditions that can arise with network delays.
+  - Client A updates `x=0` to `x=1` to replicas 1, 2, and 3. Ack returned quickly on 1, but network delays the updates to 2 and 3.
+  - Client B reads `x` from replicas 1 and 3. Seeing `0` and `1`, B chooses `1`.
+  - Client C reads `x` from replicas 2 and 3. It sees `0` for both. If Client C occurred after B, we break linearizability.
+  - Client A's updates finally get to 2 and 3.
+  - Synchronous read-repair + writer fetching the latest timestamp of the prior write via reading a quorum of nodes can make this linearizable.
+    - Riak doesn't perform synchronous read repair (due to performance penalty).
+    - Cassandra does wait for read repair to complete, but loses linearizability because it uses time-of-day clocks.
+  - Safe to assume leaderless systems with Dynamo-style replication do not provide linearizability even with quorum reads and writes.
+
 ### The Cost of Linearizability
+- If two or more regions, and there is a network partition between regions but local clients can still access their local region:
+  - For single-leader systems, since the leader can only be in one region, the other region's clients cannot contact the leader.
+  - For multi-leader replication, each region can continue to operate normally but will miss writes to the other region's leader.
+
 #### The CAP theorem
+- Every linearizable database will have this problem, regardless of multi/single-leader or multi/single-region replication.
+- If an application requires linearizability, some nodes may become unavailable since they cannot connect to the rest of the nodes (_consistent under network partitions_).
+- If an application doesn't require linearizability, each replica can continue to process requests and remain available, but the behavior isn't linearizable (_available under network partitions_).
+- While CAP theorem is useful, it's formal definition only is considering just linearizability under just network partitions. It doesn't consider delays, dead nodes, or other trade-offs.
+
 #### The unhelpful CAP theorem
+- Best way to put CAP theorem is **either consistent or available when partitioned**.
+- Also, "Consistency" is linearizability (doesn't say anything about other weaker consistency models), and "availability" is a hvery high level of availability.
+
 #### Linearizability and network delays
+- Not even RAM on a modern multi-core CPU is linearizable (due to CPU core caches).
+- The real reason to drop linearizability is for performance, not fault tolerance / availability.
+- It seems there's no way to provide linearizability efficiently and without high latency. Response time of read and write requests is at least proportional to the uncertainty of delays in a network.
 
 ## ID Generators and Logical Clocks
 ### Logical Clocks
