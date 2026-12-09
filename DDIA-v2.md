@@ -2018,19 +2018,90 @@ SELECT ?personName WHERE {
 - It seems there's no way to provide linearizability efficiently and without high latency. Response time of read and write requests is at least proportional to the uncertainty of delays in a network.
 
 ## ID Generators and Logical Clocks
+- ID generators must be linearizable, but usually don't have to guarantee certain ordering on concurrent operations (just must be unique).
+- In-memory single-node ID generators are easy, but have the same problems: not fault tolerant, slow (lacks locality), potential bottleneck of high throughput.
+- Some possible solutions:
+  - Each shard could generate its own IDs: some bits can be reserved for the shard number. No ordering guarantees.
+  - Similar, preallocate blocks of IDs (e.g. 1-1000) which can be handed out to nodes. Also no ordering guarantees.
+  - Random UUID. Even less ordering guarantees.
+  - Wall-clock timestamp + uniqueness salt (like shard id or random value). Done in version 7 UUIDs, Snowflake, ULIDs, MongoDB ObjectIDs.
+- All of these don't fully guarantee order.
+
 ### Logical Clocks
+- Monotonic and time-of-day clocks are physical clocks, but _logical clocks_ just count events that have occurred and therefore are used just for ordering.
+- Ordering of logical clock timestamps must be consistent with causality: if event A happens before B, A's timestamp must be less than B's timestamp.
+
 #### Lamport timestamps
+- They provide total ordering but do not provide linearizability: they don't ensure a value is up-to-date.
+- A Lamport timestamp is a pair of (counter, nodeID), where the counter is the number of operations it has processed. Nodes can have the same counter value, but the nodeID ensures timestamps are unique.
+- A node generates a timestamp, increments its counter value and uses that new value, then sends its value to the other nodes.
+- When a node receives a timestamp with a greater counter value from another node, the node updates its own local counter value to match that timestamp.
+- To order, compare counter value in the timestamps. If timestamps have the same counter value, compare on something arbitrary, but compare consistently (e.g. lexicographical string comparison or node id).
+
 #### Hybrid logical clocks
+- Actual physical time has to be stored separately.
+- Potential limitation is if two nodes never communicate, they never read each other's counters, and can have wildly different counter values for events that occurred around the same time.
+- A _hybrid logical clock_ counts seconds/microseconds like a physical clock, but like a Lamport clock, a node will update its own local clock if it sees another's timestamp is ahead.
+- Since hybrid logical clocks are monotonic, and physical clocks can job backwards (NTP adjustments), a hybrid logical clock may be ahead of the underlying physical clock. But it's pretty close.
+- Used by CockroachDB.
+
 #### Lamport/hybrid logical clocks versus vector clocks
+- Lamport clocks don't tell us if two records were created concurrently.
+- A vector clock can tell us, but they take up much more space.
+
 ### Linearizable ID Generators
+- If looking up data in two database that have some sort of causal relationship (e.g. result from database A impacts how an application uses data from database B), there can be problems when timestamps/lamport/vector clocks don't line up.
+- Can be resolved with careful application code, or a linearizable ID generator.
+
 #### Implementing a linearizable ID generator
+- Easiest way is to actually use a single, dedicated node that only atomically increments a counter, persists it, and returns its value. It should be replicated too for fault tolerance.
+- It can write a batch of IDs to disk and replicate ahead of time: if the node fails, the new counter will start higher and not contiguous, but at least will avoid duplicate or out-of-order IDs. 
+- Still cannot shard or geographically distribute a single-node ID generator.
+- Spanner uses timestamp intervals, but clocks need to be tightly synchronized.
+
 #### Enforcing constraints using logical clocks
+- Logical clocks and linearizable ID generators are still not good enough to implement leases/locks in a fault tolerant way.
 
 ## Consensus
+- _Consensus_ just means getting multiple nodes to agree on a single value.
+- Best known consensus algorithms are Viewstamped Replication, Paxos, Raft, and Zab. They all work in a non-Byzantine system model.
+- There are some additional algorithms for blockchains that can achieve consensus even with some Byzantine nodes (usually fewer than 1/3).
+
 ### The Many Faces of Consensus
+- Append-only log requires consensus, formalized as _total order broadcast_, used for replication, leader-based replication, and event sourcing.
+- Atomic increment (aka _fetch-and-add_) is equivalent to consensus.
+- _Atomic commitment_ that requires all database participants to agree on a transaction.
+
 #### Single-value consensus
-#### Compare-and-set consensus
+- _Single-value consensus_ can be used to implement locks, leases, and uniqueness constraints.
+- One or more nodes propose values, and the consensus algorithm decides on one of those values.
+- The consensus algorithm must have the properties:
+  - Uniform agreement: all nodes.
+  - Integrity: no going back / rewriting.
+  - Validity: the decided value was proposed by someone (i.e. not generated by the algorithm, or trivial values like always `null`).
+  - Termination: Every node that does not crash eventually decides a value.
+- Fault tolerance is achieved through termination. There's a limit to the number of simultaneous failures. A majority of nodes have to be online.
+- Most consensus algorithms ensure the safety properties (agreement, integrity, validity) are always met even if the system is offline due to too many nodes being down.
+
+#### Compare-and-set (CAS) consensus
+- If the system has a fault-tolerant, linearizable CAS operation, consensus is easy.
+- Inverse too: if there's a solution for consensus, CAS can be implemented on that.
+- CAS and consensus are equivalent.
+- Both are straight-forward on a single node, but hard to make fault-tolerant.
+
 #### Shared logs as consensus
+- A shared log supports two operations: read, append
+- A shared log satisfies:
+  - Eventual append: if a node requests a value to be appended and the node doesn't crash, then that node must eventually read that value from the log.
+  - Reliable delivery: no log entries are lost.
+  - Append-only: aka entries and order are immutable.
+  - Agreement: If two nodes read entry `x`, then prior to `x` they must have read exactly the same sequence of entries in the same order.
+  - Validity: any value in the log was requested by some node.
+- The agreed ordering of values means consensus.
+- Conversely, to get a shared log from consensus:
+  - There exists a slot in the log for every future entry, and the consensus algorithm is run for every slot.
+- Consensus is equivalent to total order broadcast and shared logs.
+
 #### Fetch-and-add as consensus
 #### Atomic commitment as consensus
 ### Consensus in Practice
