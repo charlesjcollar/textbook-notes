@@ -2173,12 +2173,57 @@ SELECT ?personName WHERE {
 - ZooKeeper has _observers_ which are replicas that do not participate in voting. Reading from observers increases availability and throughput at the cost of linearizability.
 
 # Chapter 11: Batch Processing
+- A batch process is an _offline system_, as opposed to things that handle queries and requests which are _online systems_.
+- A batch process takes read-only input data and produces output data (derived data), generated from scratch every time.
+- Treating data as immutable and avoiding side effects, batch processing achieves good performance and:
+  - If a bug is introduced, it can be fixed and simply re-run the job. The wrong output the first time is removed or versioned lower.
+  - Without the worry of irreversible damage, feature development can move faster.
+  - Same input data can be used for multiple jobs.
+  - Efficient use of computing resources.
+- Downside is inefficiency of rerunning it all due to any small change in data.
+- Performance is usually measured by throughput.
+- Originally MapReduce, but now shifting towards usability. 
+- Job and workflow orchestration has moved to generalized solutions like Airflow, Dagster, and Prefect.
+- Storage layers used to be distributed filesystems (DFSs) but have moved towards object storage systems like S3, GCS.
+- Scalable cloud data warehouses like BigQuery and Snowflake blur the line between data warehouses and batch processing.
+
+## Batch Processing with Unix Tools
+- Log parsing is critical to operations and was a driving force behind MapReduce and "big data" movement.
+
+### Simple Log Analysis
+- Tools can be chained together in creative ways.
+- Output of one tool becomes the input of the next tool.
+
+### Chain of Commands Versus Custom Program
+- Chain of commands can be written as a script, but how it will work under the hood will likely change.
+
+### Sorting Versus In-Memory Aggregation
+- Unix pipelines often rely on sorting prior to aggregating.
+- A difference between chain of commands and a program is that a program idiomatically keeps things (intermidiary states) in memory, whereas a chain of commands will write out to disk/segment files efficiently.
+- The `sort` utility in GNU automatically handles larger-than-memroy datasets by spilling to disk and automatically parallelizing sorting across multiple CPU cores. The bottleneck is the rate that an input can be read from disk.
+- Unfortunately, Unix tools can only run on a single machine and we want to do this in a distributed way.
+
+## Batch Processing in Distributed Systems
+
+
+### Distributed Filesystems
+### Object Stores
+### Distributed Job Orchestration
+
+## Batch Processing Models
+### MapReduce
+### Dataflow Engines
+### Shuffling Data
+### Joins and Grouping
+### Query Languages
+### DataFrames
+
+## Batch Use Cases
+### Extract-Transform-Load
+### Analytics
+### Machine Learning
+### Serving Derived Data
+
 # Chapter 12: Stream Processing
 # Chapter 13: A Philosophy of Streaming Systems
 # Chapter 14: Doing the Right Thing
-
-- Maintained and expanded distributed, message-driven, cash transfering software that handles up to 20 million messages, 1.2 million transfers, and 2 billion dollars a day.
-- Designed, implemented, and managed a RabbitMQ migration with 100% uptime (modified blue-green deployment) to increase durability and consistency, and to remove roadblocks for a major version upgrade.
-- Designed and led the implementation of several new cash transfering rails to enable tokenization of securities, crypto partnerships, and Real Time Payments.
-- Led a subteam with two other engineers, setting up and integrating a MongoDB full-text search engine to speed up queries 99th percentile queries from over 2 minutes to under 15 seconds.
-- Participated in and helped improve support, monitoring, on call, agile practices, and releasing workflows.
