@@ -2103,15 +2103,74 @@ SELECT ?personName WHERE {
 - Consensus is equivalent to total order broadcast and shared logs.
 
 #### Fetch-and-add as consensus
+- _fetch-and-add_ operation atomically increments a counter and returns the old counter value.
+- Easy if CAS is alredy implemented: just add one if the value is `n`. Can lack efficiency if many failures.
+- A problem if a node wins a number but crashes before sending the value to other nodes. Other nodes don't know who won that number.
+- Only works if there are **two nodes**, and each node sends its proposed value to the other before performing the fetch-and-add operation.
+
 #### Atomic commitment as consensus
+- Consensus generally can decide any value that was proposed, but attomic commitment must abort if any participant votes to abort.
+- Atomic commitment has the following properties:
+  - Uniform agreement: cannot have one node commit and another abort.
+  - Integrity: cannot change mind once a node decides to commit/abort.
+  - Validity: If a node actually commits, all nodes must have previously voted to commit.
+  - Nontriviality: All nodes must commit if all nodes vote to commit and there are no communication timeouts/issues.
+  - Termination: every node that hasn't/doesn't crash either commits or aborts eventually.
+- Easy to see that atomic commitment is consensus, but need further changes to basic consensus to achieve atomic commitment.
+- To do atomic commit with consensus: if a node wants to commit, and has only received commits from itself and others, it can vote commit. If a node receives a vote to abort though, it will instead propose abort (as will all the other nodes).
+
 ### Consensus in Practice
+- Most consensus systems provide shared logs: Raft, Viewstamped Replication, Zab. Paxos is single-value consensus but most use Multi-Paxos, which is a shared log.
+
 #### Using shared logs
+- Good for database replication and event sourcing (and streaming).
+- Shared log can implement serializable transactions
+- Shared log can be easily adapted for:
+  - single-value consensus: value that appears first in the log.
+  - multiple single-value consensus: include some index with the value and again the first value to have that index (e.g. seat number for a movie theater)
+  - atomic fetch-and-add: incrementing number is the value in the log entry, and current counter value is the sum of all log entries so far.
+
 #### From single-leader replication to consensus
+- Consensus allows a database to choose a new leader in single-leader replication automatically.
+- Consensus algorithms promise that during some term/epoch, the leader is unique.
+- If a leader is believed to be dead, a node starts a vote for a new epoch with a number higher than the current. Winning a majority of yes votes, it becomes leader.
+- Others will vote yes only if it is not aware of another leader with a higher epoch.
+- An old leader that receives a vote message with a higher epoch number will relinquish control and vote for that node with the higher epoch number.
+- General idea is: a quorum of nodes to elect a leader, and another quorum for every entry the leader wants to append.
+
 #### Subtleties of consensus
+- Different algorithms differently handle old leaders coming back online.
+- Some systems offer weaker leader election in order to recover more quickly, e.g. unclean leader election in Kafka.
+- Databases that use consensus for replication need quorums for both linearizable reads and writes.
+- Most consensus algorithms assume a fixed set of nodes and changes need to be manually configured.
+
 #### Pros and cons of consensus
+- It's the only way to make single-leader replication correct and safe.
+- Not used everywhere because benefits come at a cost: strict majority to operate, slower throughput with more nodes.
+- Highly variable network delays can look like partitions and trigger many elections, though there are some solutions.
+
 ### Coordination Services
+- _Coordination services_ coordinate nodes in a distributed system, holding small amounts of data that fit entirely in memory (still written to disk for durability), and are not designed for high writes or general-purposes data storage.
+- They usually have consensus algorithms: Kubernetes relies on etcd, Spark and Flink rely on ZooKeeper.
+- They enable some features that are particularly useful in distributed systems:
+  - Locks and leases.
+  - Support for fencing, they can generate fencing tokens.
+  - Failure detection: releasing locks and leases after timeouts (lack of heartbeats).
+  - Change notifications: allowing nodes to learn when a new node joins the cluster, or a node has failed. They allow nodes to not need to frequently poll.
+- Failure detection and change notifications don't require consensus.
+- Coordination services often hold configuration parameters.
+- Configuration management in general doesn't need consensus, but it's convenient to just use a coordination service anyways.
+
 #### Allocating work to nodes
+- Often want single leaders in processes or services.
+- Good too for when shards need to be reassigned when nodes join or leave the cluster.
+- The consensus algorithm also can run over a subset of the nodes, e.g. 3-5, even in a system with hundreds of nodes.
+- Coordination services are not intended for storing data that may change quickly (thousands of times per second). Apache BookKeeper can replicate fast-changing internal state of a service, if needed.
+
 #### Service discovery
+- Coordination services are also good for service discovery, i.e. whic IP address to connect to.
+- Consensus for service discovery is often overkill, since it usually doesn't require linearizability. Availability and speed are more important.
+- ZooKeeper has _observers_ which are replicas that do not participate in voting. Reading from observers increases availability and throughput at the cost of linearizability.
 
 # Chapter 11: Batch Processing
 # Chapter 12: Stream Processing
