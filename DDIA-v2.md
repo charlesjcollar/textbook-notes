@@ -2372,5 +2372,81 @@ SELECT ?personName WHERE {
   - Very fast and atomic, but it can be hard to incrementally update datasets from batch jobs. Hybrid approaches (bulk and incremental loads) are possible.
 
 # Chapter 12: Stream Processing
+- Batch process assume input is bounded (known and finite size).
+- Much data is continuous, and batch processes can artificially divide data, e.g. daily.
+- Can run batches more frequently if day-old derived data is too stale, or just do it continuously with stream processing
+- A _stream_ is data that is incrementally made available over time.
+
+## Transmitting Event Streams
+- A record is an _event_: a small, self-contained, immutable object.
+- An event happened at some point in time, thus usually contains a time-of-day timestamp.
+- An event is generated once by a _producer_ (or _publisher_ or _sender_) and processed by one or more _consumers_ (or _subscribers_ or _recipients_).
+- Events are grouped together in a _topic_ or _stream_.
+- With continual processing, polling becomes expensive (fewer percentage of polls return new events), thus better for consumers to be notified when new events occur.
+- Databases traditionally don't support notifying others. Database triggers are limited and are an afterthought in database design.
+
+### Messaging Systems
+- Messaging systems expand the basic Unix pipe or TCP connection: they allow multiple producers to send to the same topic and multiple consumers to receive messages on the same topic.
+- Many approaches to messaging systems, so helpful to ask:
+  - What happens if producers publish faster than consumers read?
+    - Systems can drop messages, buffer in a queue, or apply backpressure. If queue, what happens when it grows: crash, write to disk?
+  - Does data loss occur if nodes crash?
+    - Durability and replication incur a cost.
+
+#### Direct messaging from producers to consumers
+- UDP or similar
+- Or, a producer can make an HTTP/RPC request to push messages directly to consumers, like webhooks.
+- Limited fault tolerance, and application code needs to handle message loss.
+
+#### Message brokers
+
+
+#### Multiple consumers
+#### Acknowledgments and redelivery
+### Log-Based Message Brokers
+#### Using logs for message storage
+#### Logs compared to traditional messaging
+#### Consumer offsets
+#### Disk space usage
+#### When consumers cannot kep up with producers
+#### Replaying old messages
+
+## Databases and Streams
+### Keeping Systems in Sync
+### Change Data Capture (CDC)
+#### Implementing CDC
+#### Initial snapshot
+#### Log compaction
+#### API support for change streams
+#### CDC versus event sourcing
+### State, Streams, and Immutability
+#### Advantages of immutable events
+#### Deriving several views from the same event log
+#### Concurrency control
+#### Limitations of immutability
+
+## Processing Streams
+### Uses of Stream Processing
+#### Complex event processing
+#### Stream analytics
+#### Maintaining materialized views
+#### Search on streams
+#### Event-driven architectures and RPC
+### Reasoning About Time
+#### Event time versus processing time
+#### Handling straggler events
+#### Whose clock are you using, anyway?
+#### Types of windows
+### Stream Joins
+#### Stream-stream join (window join)
+#### Stream-table join (stream enrichment)
+#### Table-table join (materialized view maintenance)
+#### Time dependence of joins
+### Fault Tolerance
+#### Microbatching and checkpointing
+#### Atomic commit revisited
+#### Idempotence
+#### Rebuilding state after a failure
+
 # Chapter 13: A Philosophy of Streaming Systems
 # Chapter 14: Doing the Right Thing
