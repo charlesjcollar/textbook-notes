@@ -2474,11 +2474,22 @@ SELECT ?personName WHERE {
 - Best to write to one place and make any derived data sources (e.g. search index) a "follower".
 
 ### Change Data Capture (CDC)
-
+- Replication logs have long been internal only, but now are becoming more visible.
 
 #### Implementing CDC
+- Log-based message broker: the database is the producer and anything can be consumers.
+- Challenges like schema changes and properly modeling updates.
+- Debezium project contains source connectors for MySQL, PostgreSQL, Oracle, SQL Server, Db2, Cassandra, and more, and surface changes in a standard event schema.
+- Kafka Connect also offers CDC connectors. Maxwell for MySQL, GoldenGate for Oracle, pgcapture for PostgreSQL.
+- Need to monitor replication lag since it's async.
+
 #### Initial snapshot
+- If the entire log history of the database doesn't exist, need to start with a consistent snapshot that corresponds to a known offset in the change log.
+
 #### Log compaction
+- Principle is the storage engine periodically looks for log records with the same key and throws away any duplicates, keeping only the most recent update.
+- Unless there's a tombstone record, a key will stay in the log forever.
+
 #### API support for change streams
 #### CDC versus event sourcing
 ### State, Streams, and Immutability
