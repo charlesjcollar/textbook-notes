@@ -2204,25 +2204,172 @@ SELECT ?personName WHERE {
 - Unfortunately, Unix tools can only run on a single machine and we want to do this in a distributed way.
 
 ## Batch Processing in Distributed Systems
-
+- To run the unix tool chain, there needs to be: storage devices, a scheduler (operating system), the unix programs with standard inputs and outputs (jobs).
+- These can all exist in a distributed setting.
 
 ### Distributed Filesystems
+- Data on the drives themselves are written as blocks.
+- In distributed file systems, blocks are much larger than 4kb (anywhere from 4mb to 128mb) so that there are fewer blocks to search through and less metadata for massive datasets.
+- Local storage don't write partial blocks, but DFS don't have this requirement (since it's written on top of local operating system filesystems, which can break it up).
+- A DFS has _data nodes_ which connect to the disks and expose an API for remote reading and writing.
+- Data nodes have in-memory page caches too.
+- DFS's need a way to track file locations spread across machines, permissions, etc. so they run a service that maintains metadata for the cluster.
+- Some DFS's implement POSIX-compliatn filesystems, or NFS-compatible implementations.
+- Many DFS's are built on commodity hardware which is less expensive but has higher failure rate. File blocks are replicated on multiple machines, allowing resiliance, availability, and evening of workloads.
+
 ### Object Stores
+- S3, GCS, Azure Blob Storage, and OpenStack Swift are popular alternatives to a distributed filesystem.
+- Objects have a URL that is the host (bucket) + key. URLs must be globally unique, and buckets must be globally unique.
+- Objects are read with a `get` call and written with a `put` call. A put call fully rewrites an object.
+- No file handles like `fopen` nor `fseek`, only Azure Blob Storage and S3 Express One have `append`.
+- Objects aren't actually stored in directories, but prefixing allows something similar to directory listing.
+  - Empty directories are not possible in object storage.
+  - Searching on prefixes looks like searching recursively and returns all objects at that level and below.
+- Object doesn't support DFS or filesystem features like hard links, symbolic links, file locking, and atomic renames
+- Renames are nonatomic: they copy the object to the new key then delete the old object. 
+- Renaming a directory requires renaming every object in it.
+- Object storage is optimized for large objects (MBs to GBs) and less frequent, larger reads.
+- DFS's (and Hadoop file system) allow computing tasks to be run on the machine that itself stores a copy of a particular file, so the file doesn't have to travel over a network.
+  - Object stores keep storage and computation separate, so they'll use more bandwidth, which is often acceptable in modern datacenter networks.
+  - Keeping objects and computing separate allow for better independent scaling.
+
 ### Distributed Job Orchestration
+- On a single machine, the kernel is responsible for actually running unix tools, transferring output to another's input, memory allocation, etc.
+- Batch processing frameworks send a request to an orchestrator's scheduler to run a job, with metadata:
+  - number of tasks to execute
+  - Amount of memory/CPU/disk needed
+  - a job identifier
+  - access credentials
+  - parameters (input and output data)
+  - required hardware details
+  - location of executable code
+- Orchestrators combine request info with cluster metadata to execute the job with the following components:
+  - Task executor: a daemon runs on each node in the cluster, responsible for running jobs, sending heartbeats, and tracking status and resources. An executor retrieves the job's code upon request and starts it, then monitors it.
+  - Resource manager: global view: stores info on each node, including available hardware, task statuses, network locations, node status, etc. Can use a consensus algorithm to run this on multiple nodes and keep it available.
+  - Scheduler: A centralized subsystem handling start/stop/check requests regarding a job. A scheduler uses the request info and resource manager to determine which tasks to run on which nodes.
+
+#### Resource allocation
+- Difficult for schedulers to optimally allocate cluster's limited resources among jobs with competing needs to balance fairness and efficiency.
+- Hard to schedule jobs at a certain point in time when we don't know what's coming down the pipeline.
+- If a job needs 100 cores in a 150 core system, do we hold all incoming jobs until 100 are available, run partial, or allow newer requests to go if they request fewer cores?
+- The problem is NP-hard: way too slow to calculate an optimial solution.
+- Schedulers use heuristics to make nonoptimal but reasonable decisions.
+
+#### Scheduling workflows
+- Each job may have inputs that were outputs of other jobs, creating a _workflow_ or _directed acyclic graph (DAG)_.
+- If an output is used by multiple other jobs as input, it should be written to a location that all jobs can read. This is best practice.
+- Some data pipelines internally require multiple processing stages.
+- Workflow schedulers had to be individually developed to handle dependencies between jobs, like Airflow, Dagster, and Prefect.
+
+#### Handling faults
+- Batch jobs often are long-running, thus prone to at least one failure.
+- Low-priority tasks may be killed so high-priority tasks can run, called _preemption_.
+- Low priority tasks can run whenever on cheaper, low-priority virtual machines called _spot instances_ in AWS EC2, _spot virtual machines_ on Azure, and _preemptive instances_ on GCP.
+- Since output is generated from scratch every time, task failures are easier to handle than in online systems.
+- To reduce wastefulness, MapReduce and successors keep the execution of parallel tasks independent of each other so retry is at the granularity of an individual task.
+- MapReduce alaways writes intermediate data back to the DFS and holding any jobs that read it until writing is done. It's a lot of writes to DFS if a task is killed several times.
+- Spark keeps intermediate data in memory and only writes the final result to DFS once complete.
+- Flink periodically checkpoints a snapshot of tasks.
 
 ## Batch Processing Models
+- Dataflow engines have largely replaced MapReduce in practice.
+
 ### MapReduce
+- The algorithm is:
+  1. Read input files and break it into records. Not always just log records.
+  2. Call the mapper function to extract some key and value from each input record.
+  3. Sort key-value pairs by key.
+  4. Call the reducer to iterate over the sorted key-pair values. Values with the same key may be combined in some way (and they're adjacent now due to sorting).
+- Steps 2 and 4 (map and reduce) contain the custom data processing code.
+- Mapper: called once for every input record. It can generate 0-many key-value pairs. Records are handled independently (can be parallelized).
+- Reducer: reducing code gets the collection of values that belong to the same key. Reducers for different keys can run in parallel.
+- Mapping and reducing have roots in functional programming
+- MapReduce is laborious to work with, and is slow compared to modern batch processors.
+
 ### Dataflow Engines
+- Spark and Flink are the most well-known execution engines for distributed batch computations.
+- An entire workflow is handled as one job, rather than independent subjobs.
+- They support low-level API that calls a user-defined function to process one input record at a time, and also offer higher-level operators like `join` and `group by`.
+- They shard inputs to parallelize work.
+- Also, operators don't strictly alternate between map and reduce and can be arranged in more flexible ways.
+- Dataflow Engines have several advantages to MapReduce:
+  - Sorting is expensive, so it's only performed when required, rather than by default.
+  - Multiple operators that don't change the sharding of a dataset (like map or filter), they can be combined into a single task, reducing data copying.
+  - Joins and data dependencies are explicitly declared, so the scheduler can make better locality optimizations.
+  - Intermediate state between operators can be kept in memory.
+  - Operators can execute as soon as input is ready, not waiting for the entire preceding stage to finish.
+  - Existing processes can be resued for new operators, reducing JVM startup overheads.
+
 ### Shuffling Data
+- A _shuffle_ algorithm is a distributed sorting algorithm with sharded input and outputs.
+- Shuffling is not random.
+- A mapper will create a separate output file on its local disk for every reducer
+- Sorting happens within the reducer files at the same time.
+- Reducers then just need to connect and copy the appropriate file to their local disk.
+- Once the reduce has all files, they're merged together mergesort-style.
+- The reducer writes all outputs to one file, which is then written back to the DFS/object store.
+- Modern dataflow engines have sophisticated shuffle algorithms to increase efficiency and resilience.
+
 ### Joins and Grouping
+- The shuffle in MapReduce brings together all key-value pairs with the same key, so that key can be the joining element / foreign key.
+- Another mapper can then group together the joined record, put at the top above events that join with that record. This puts the data in good place for reducers to operate efficiently on it.
+
 ### Query Languages
+- The problem of physically operating batch processes at massive scale is more or less solved.
+- SQL is the main language for batch processing.
+- Writing SQL is an efficient and natural way for non-engineers to explore data in a batch processing environment.
+- Query engines convert SQL queries into batch jobs to be executed in a cluster: query -> syntax tree -> physical operators.
+- Query engines are Hive, Trino, Spark, and Flink.
+- Apache Pig is a language that allow pipelines to be specified step by step. Similar are Morel and DataFrames.
+- Many graph processing frameworks also support batch computation through query languages.
+- Batch processing and cloud data warehouses are converging.
+- AI data processing can be difficult to express in SQL.
+
 ### DataFrames
+- A _DataFrame_ is similar to a table in a relational database, it's a collection of rows, and all values in the same column have the same type.
+- Data scientists liked using the DataFrame APIs they were used to, since SQL and MapReduce didn't suit needs well.
+- It's been adopted by Spark, Flink, and Daft, though distributed DataFrames are not indexed and ordered like local DataFrames.
 
 ## Batch Use Cases
+- Good for processing large datasets in bulk; bad for low-latency use cases.
+- Don't expect freshness of data with batching.
+
 ### Extract-Transform-Load
+- Parallelism in batch jobs is great for data transformation.
+- Scheduling also fits well for ETL jobs, and will try to mitigate transient issues.
+- Batch jobs are easy to troubleshoot and fix when things go awry, and failed files can be inspected.
+- Improvesments to batch processing makes it easier for engineers across an organization to contribute to and manage their own data pipelines.
+- Many batch ETL jobs run on the same systems as analytical queries.
+
 ### Analytics
+- Batch frameworks can handle analytics queries well, which come in tow main styles:
+  - Pre-aggregation queries: pre-aggregated data is queried or pushed to a purpose-built real-time OLAP system. They are scheduled/orchestrated.
+  - Ad hock queries: for specific business/investigation/debugging questions. Response times are important here.
+- SQL support can enable integration between batch processing frameworks with spreadsheets and data visualization tools.
+
 ### Machine Learning
+- Batch processing can be used to filter/transform data that can be then used for AI/ML models.
+- Model training itself is a batch process, with the weights of the model as the output.
+- Predictions can be made in bulk then using the model in batch processing.
+- Graph processing is used in recommendation engines, where graph algorithms traverse edges, repeating until some condition is met.
+- _Bulk synchronous parallel (BSP)_ model of computation is popular for batch processing graphs, implemented by Apache Giraph, Spark's GraphX, and Flink's Gelly. Based on the Pregel model.
+- LLM data prep and training is batch processing.
+
 ### Serving Derived Data
+- Data created from batch processing eventually needs to make its way back into a database.
+- Not a good idea to write output records one-by-one:
+  - Individual network requests -> poor performance.
+  - Can overwhelm a database by so many parallel outputs occurring.
+  - Violates all-or-nothing guarantee for job outputs, and can become a mess if it fails part way.
+- Better to have batch jobs push precomputed datasets to streams:
+  - Already optimized for sequential writes.
+  - Buffer batch job outputs and production databases.
+  - Multiple consumers can consume the output later.
+  - Also a security boundary between batch processing environments and production networks.
+  - **Streams do not solve the all-or-nothing problem alone**. For this, batch jobs on completion must send a notification to downstream systems saying they can now read the data.
+    - Also, consumers of the stream must keep data they receive invisible/inaccessible until job is complete, like read-committed isolation.
+- Can also build a new version of the database inside the batch job then directly bulk-load database files.
+  - Very fast and atomic, but it can be hard to incrementally update datasets from batch jobs. Hybrid approaches (bulk and incremental loads) are possible.
 
 # Chapter 12: Stream Processing
 # Chapter 13: A Philosophy of Streaming Systems
