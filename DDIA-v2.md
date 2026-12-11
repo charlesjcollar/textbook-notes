@@ -2399,21 +2399,83 @@ SELECT ?personName WHERE {
 - Limited fault tolerance, and application code needs to handle message loss.
 
 #### Message brokers
+- A _message broker_ or _message queue_ is a kind of database optimized for handling message streams.
+- Durability is the broker's responsibility, and it can better handle large unbounded queueing, and producers/consumers that come and go.
+- Consumers become aysynchronous.
 
+#### Message brokers compared to databases
+- Some message brokers can participate in two-phase commit with XA or JTA.
+- Differences between databases and message brokers:
+  - Message brokers sometimes delete messages upon successful delivery, and do not hold data forever.
+  - Message brokers usually assume queues stay short, and large buffering can impact performance.
+  - Minimal query functionality on message brokers.
+  - Databases offer point-in-time snapshot of data.
+- Databases can be used as queues, but it's hard to tune them to get good performance.
 
 #### Multiple consumers
+- If messages are delivered to only one consumer, load can be balanced among multiple consumers, called _load balancing_.
+- Messages can be delivered to all consumers in _fan out_.
+- Fan out and load balancing can be combined, e.g. Kafka's _consumer groups_, where a message is sent to all groups, but then only one consumer in the group gets the message.
+
 #### Acknowledgments and redelivery
+- Message brokers use _acknowledgements_ to know if a consumer finished processing a message, where then it's removed from the queue.
+- An ack could be lost thus resulting in a message being delivered again to another consumer. To fix this, atomic commit protocol is required, or make it idempotent.
+- Redelivery behavior means messages may not be received in order. To avoid, must use a separate queue per consumer (i.e. not load balancing).
+- A poisoned message + redelivery can cause many crashes/problems.
+- Dead letter queues handle messages that retry too many times. One message in the DLQ should be considered an error.
+
 ### Log-Based Message Brokers
+- AMQP/JMS-style message brokers adopt the same idea of transient messaging like a packet over a network.
+- Receiving a message is destructive. Cannot re-run messages.
+- A new consumer added only starts receiving messages from after it was registered.
+- Log-based message brokers are a hybrid that offers durability with low-latency message notifications.
+
 #### Using logs for message storage
+- A log structure can be used to implement a message broker.
+  - Producers append.
+  - Consumers read the log sequentially, reading until it hits the end.
+  - Consumers get notifications when a new message is appended.
+- The log can be sharded (Kafka _partitioned_) for better throughput. Shards are read from and written to independently. A topic can define a group of shards that all carry messages of the same type.
+  - Shards are replicated for fault-tolerance.
+- Every message gets a monotonically increasing sequence number.
+- No ordering guarantees across partitions.
+- Kafka and AWS Kinesis Streams are log-based message brokers. GCP Pub/Sub is similar but exposes a JMS-style API.
+
 #### Logs compared to traditional messaging
+- Fan-out messaging is obviously supported in log-based.
+- To achieve load-balancing with shards and/or consumer groups, a shard is assigned to an individual consumer (per consumer group)
+- This can cause problems: need as many shards as consumers, one slow message can cause delays in the shard.
+- Ordering is only preserved in the shard, so messages that need to be ordered must be routed to the same shard (carefully choose partition key).
+
 #### Consumer offsets
+- If consumers track their own offsets, broker only needs to periodically record consumer offsets, reducing bookkeeping overhead. 
+- However a consumer failure can result in some messages being processed twice.
+
 #### Disk space usage
+- Log eventually has to be divided into segments and pieces moved to archive storage (or deleted).
+- The buffer for a queue is on disk and therefore can be very large.
+- In practice, a buffer can keep several days or even weeks' worth of messages.
+- Log-based message brokers can store messages in object storage too to increase capacity.
+
 #### When consumers cannot kep up with producers
+- Monitors can be set for if a consumer falls too far behind the head of the log.
+
 #### Replaying old messages
+- Easy to manipulate a consumer's offset if need to replay old messages.
+- Good for experimentation, error recovery, and debugging.
 
 ## Databases and Streams
+- Message brokers take ideas from databases, but databases can take ideas from message brokers.
+- E.g. event sourcing: an event for every state change, written to an append-only log.
+
 ### Keeping Systems in Sync
+- Derived systems are often created via batch processes, thus delayed a bit.
+- An application can write the same data to 2+ places, but this is ripe for race conditions and inconsistency.
+- Best to write to one place and make any derived data sources (e.g. search index) a "follower".
+
 ### Change Data Capture (CDC)
+
+
 #### Implementing CDC
 #### Initial snapshot
 #### Log compaction
