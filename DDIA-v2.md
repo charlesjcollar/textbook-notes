@@ -2648,15 +2648,51 @@ SELECT ?personName WHERE {
 # Chapter 13: A Philosophy of Streaming Systems
 
 ## Data Integration
+- Very unlikely one piece of software (e.g. database technology) will be suitable for all use cases of an application, thus multiple pieces will have to be put together.
+
 ### Combining Specialized Tools by Deriving Data
+- As the number of representations of data increase, integration gets harder.
+
 #### Reasoning about dataflows
+- Need to be clear about inputs and outputs:
+  1. Where is data written first?
+  2. What representations are derived from what sources?
+  3. How does data get into the right places (in the right formats)?
+- It's much easier to funnel all user input into a single system, then derive other representations, rather than update more than one place at the same time.
+
 #### Derived data versus distributed transactions
+- The biggest reason a distributed transaction is needed is to immediately read an up-to-date value.
+- Distributed transactions have many performance, operational, and fault-tolerance issues.
+- There are ways to implement stronger guarantees on top of asynchronously derived systems.
+
 #### The limits of total ordering
+- Usually requires all logs to pass through a single leader, thus limited scalability. Order of events between two shards or two leaders is ambiguous.
+- Similarly, if using a microservice architecture, cannot compare events between two microservices.
+- Most consensus algorithms are designed for when throughput of one node is sufficient. They provide reliability/availability promises, not speed promises.
+
 #### Ordering events to capture causality
+- Ordering is only needed if events are causal.
+- There could be critical causal dependencies between different domains (thus different systems) in the same org.
+- No good solution right now.
+
 ### Batch and Stream Processing
+- The two mechanisms of creating derived datasets.
+
 #### Maintaining derived state
+- Batch processing in general promotes deterministic functions and fault-tolerance.
+- Asynchrony makes systems more robust: a fault in one system doesn't bring down other systems.
+
 #### Reprocessing data for application evolution
+- Very nice to have in a system, and makes feature development easier when data can be reprocessed for new/changed requirements.
+- Without reprocessing, can only do backward compatible schema changes. With reprocessing, can do any type of model change.
+- Derived views also allows gradual evolution, where a small portion of users can be switched to use a new system, and can slowly move everyone eventually.
+
 #### Unifying batch and stream processing
+- Systems that allow batch re-computations for historical data and stream computation for incoming data in the same system is known as the _kappa architecture_.
+- A system that does this must have the following features:
+  - The ability to replay events through the same processing engine that handles the stream of recent events.
+  - Exactly-once semantics for stream processors.
+  - Windowing is by even time, not processing time (since that is useless when reprocessing).
 
 ## Unbundling Databases
 ### Composing Data Storage Technologies
