@@ -2489,37 +2489,214 @@ SELECT ?personName WHERE {
 #### Log compaction
 - Principle is the storage engine periodically looks for log records with the same key and throws away any duplicates, keeping only the most recent update.
 - Unless there's a tombstone record, a key will stay in the log forever.
+- Log compaction is supported by Kafka, which enables its durable storage capability.
 
 #### API support for change streams
+- Most databases now expose CDC streams as a first-class interface, not an afterthought.
+- Eventually consistent, quorum databases like Cassandra support CDC too, though it exposes raw log segments for each node instead of a single stream, requiring consumers to decide how to merge it.
+- Kafka Connect integrates CDC for many databases.
+
 #### CDC versus event sourcing
+- Differences between CDC and event sourcing:
+  - CDC, application uses database in a mutable way, database then makes the log from changes.
+  - Event sourcing, application is explicitly built on the idea of immutable events written to an event log.
+- Log compaction is different too:
+  - A CDC record contains the entire new version of the record, so it's easy to discard previous events of the same key.
+  - Event sourcing, the event expresses intent of a user action and not the mechanics of a state update, thus later events may not override prior events, making log compaction not possible (or more difficult).
+- Applications using event sourcing have a snapshot method fo current state derived from logs, so reprocessing of the full log isn't necessary.
+
+#### Change Data Capture and Database Schemas
+- CDCs make an internal thing (database schemas) publicly visible, thus schema changes can break downstream consumers.
+- Can have a decoupled "outbox" table that is independent from internal tables/schemas. A dual write is required to write to both, but then the outbox is exposed to CDC. Called the _outbox pattern_.
+  - Outboxes perhaps can avoid outages, but requires internal transformation between internal and outbox schemas, and increases the amount of data and required writes.
+
 ### State, Streams, and Immutability
+- Changelog -> current database state. Done basically via log compaction.
+
 #### Advantages of immutable events
+- A ledger is an immutable log.
+- Helpful outside of finance: recovery, fixing data after buggy code, diagnosing.
+- Helpful for a history of what's happening, especially if events cancel each other out.
+
 #### Deriving several views from the same event log
+- Can build a separate read-optimized view, or a new system (that eventually would replace an old system).
+- Materialized views can be built from CDC events (not just event sourcing).
+- Read-optimized views can be denormalized too.
+
 #### Concurrency control
+- Major downside is reading stale data, synchronicity is impractical.
+- Writing to just one place though makes concurrency control easier.
+- Easy if a single event only touches one shard, harder if more than one shard.
+
 #### Limitations of immutability
+- Workloads with many updates an deletes make immutable history prohibitively large and makes compaction crucial.
+- Privacy laws (GDPR) may require deletion to be done on demand.
+- Can do _crypto-shredding_, which encrypts data one key per chunk of data, and when we want to get rid of that id, just delete the encryption key. Key storage must be mutable then, and removing a key may remove more data than desired.
+- Deletion is usually just "making it harder to retrieve the data" than "making it impossible to retrieve the data".
 
 ## Processing Streams
+- Broadly three options for what to do with a stream once we have it:
+  - Write data to another database/cache/index/etc.
+  - Push events to users in some way (human is the final consumer).
+  - One or more input streams can be combined/split to produce one or more output streams.
+- A piece of code that process streams to produce other derived streams is known as an _operator_ or _job_.
+- Because a stream never ends, sorting doesn't make sense with unbounded datasets, and fault-tolerance must change.
+
 ### Uses of Stream Processing
-#### Complex event processing
+- Fraud detection, monitoring are the most common.
+
+#### Complex event processing (CEP)
+- CEP allows to specify rules to search for certain patterns of events in a stream.
+- CEP systems are often written in a declarative language like SQL or a GUI.
+- When a CEP system matches a pattern on some events, a _complex event_ with details is emitted.
+- Opposite a database: queries are stored, and data is transient.
+- Implementations are Esper, Apama, and TIBCO StreamBase. Flink and Spark have SQL support for declarative queries on streams.
+
 #### Stream analytics
+- Stream analytics is less focused on specific events (CEP), and more for aggregations and statistical metrics.
+- Metrics would be the rate of a certain event, rolling average, trend detection.
+- Stats are computed over fixed time intervals (_windows_). Averaging can smooth out irrelevant fluctuations.
+- Many distributed stream processing frameworks can do analytics: Apache Storm, Spark Streaming, Flink, Samza, Apache Beam, Kafka Streams, GCP Dataflow, Azure Stream Analytics.
+
 #### Maintaining materialized views
+- In effect, the window stretches all the back to the beginning of time.
+
 #### Search on streams
+- Similarly to CEP, a query is stored, and documents are evaluated against them as they come in. Just more general.
+
 #### Event-driven architectures and RPC
+- Not the same as stream processors, as communication between actors is often ephemeral and one-to-one.
+- Actors can also communicate in arbitrary ways whereas stream processors are usually some acyclic pipeline.
+
 ### Reasoning About Time
+- Many stream processing frameworks use the local system clock of the operator to determine windowing, not the event timestamps. This only works if delay between event creation and processing is relatively short.
+
 #### Event time versus processing time
+- Processing can easily be delayed for queueing, network problems, performance, etc.
+- Message delays can also have unpredictable ordering of messages, and thus processing timeline can give a confusing narrative.
+
 #### Handling straggler events
+- An operator can never be sure if all events for a particular window have passed yet, since there could be stragglers in the network.
+- Broadly two options for handling stragglers:
+  - Ignore it, with the mindset that a small percentage of events will often be dropped.
+  - Publish a correction.
+- If ordering is guaranteed, a producer can publish a special message to indicate no more messages before a certain timestamp. But it becomes coupled and complicated if there are multiple producers.
+
 #### Whose clock are you using, anyway?
+- Clocks can be wrong, especially on users' devices. Can log three timestamps to adjust for incorrectness:
+  1. Time of the event (user's device's clock).
+  2. Time the event was sent to the server, (user's device's clock).
+  3. Time the server received the message (server's clock).
+- Assuming minimal network lag, subtracting 2 from 3 gives an offset estimation of 1.
+- Batch processing suffers the same issues, but it's less noticable since streaming is often doing window analysis.
+
 #### Types of windows
+- _Tumbling windows_ have a fixed length, every event belong to exactly one window. Windows do not overlap.
+- _Hopping windows_ have a fixed length, every event belongs to a finite `n` number of windows. Windows overlap some (with `2(n-1)` other windows). This provides some smoothing in data.
+- _Sliding windows_ have a fixed length, every event belonging to infinite windows. Windows overlap infinitely. Better to think about them as all events that occur within a certain interval of each other. Implemented by a buffer (queue), removing old events when they expire.
+- _Session windows_ do not have a fixed length and are defined by all events for some user that occur closely together in time, or for some action or other defined session.
+- Windows keep temporary state, either fixed size regardless of window size, or proportional to the window size. Must consider the capacity of the machines running the stream processing tasks.
+
 ### Stream Joins
+- The same need as in batch jobs.
+
 #### Stream-stream join (window join)
+- Connecting two or more events from the same stream, likely in some window.
+- Don't know if more events will be coming in later. Likely needs to be a timeout for when the processor stops watching for joining events.
+
 #### Stream-table join (stream enrichment)
+- Could lookup on the database for every event, but could be slow and risk overloading the database.
+- Can also load a copy of the database (or part) into the stream processor to be queried in memory.
+- The local copy will get stale quick (since databases change). It can be subscribed to a CDC stream to get updates.
+
 #### Table-table join (materialized view maintenance)
+- If there's some materialized view (like a user's timeline) that needs updating upon every event (like a follow or new post), the stream processor maintains the materialized view by subscribing to streams of any event that could alter it.
+
 #### Time dependence of joins
+- If events on different streams happen around a similar time, which order are they processed? Aka if state changes over time, and you join with a state, what point in time is used for the join?
+- If ordering of events is undetermined/random, joins become nondeterministic.
+- Can add a unique identifier for a particular version of the joined record, which makes it deterministic, but makes log compaction not possible (since all versions must be maintained).
+- Can also denormalize data sometimes.
+
 ### Fault Tolerance
+- Goal is to maintain exactly-once semantics like batch processing, if some processor fails.
+
 #### Microbatching and checkpointing
+- Used in Spark Streaming.
+- Batch size is around one second. Small batches -> more scheduling and overhead, large batches -> longer delay for results.
+- Apache Flink generates rolling checkpoints of state that is written to durable storage. Upon recovery, a processor starts from the most recent checkpoint and discards any output between the last checkpoint and the crash.
+- However, unable to discard output of a failed microbatch once the outputs are sent out, and cannot restart anything that completed "successfully".
+
 #### Atomic commit revisited
+- Must ensure all outputs and side effects persist if and only if processing is successful, i.e. actions must all happen atomically.
+- Atomic commit can be implemented efficiently in these restricted environments, e.g. in GCP Dataflow, VoltDB, and Kafka. Transaction guarantees are not provided across heterogeneous technologies.
+  - Several input messages can be processed within a single transaction, amortizing the overhead.
+
 #### Idempotence
+- Operations can usually be made idempotent with some extra metadata, such as providing the message offset or ID when doing any side effects (like writing to a database).
+- Relying on idempotence assumes a failed task must replay messages in the same order, deterministically, and no other node can concurrently update the same value.
+
 #### Rebuilding state after a failure
+- State in a stream processor needs to be recovered upon failure.
+- Can keep state local in the stream processor and replicate it periodically.
+- Flink capures snapshots of state and writes them to durable storage (e.g. a DFS).
+- Kafka Streams replicates state changes by sending them to a dedicated Kafka topic with log compaction.
+- VoltDB replicates state by processing each message (redundantly) on several nodes.
+- Replicating state may not be necessary if it can be easily rebuilt from input streams.
+- The decision of how to rebuild state depends very much on the system properties (disk availability, network bandwidth, latency, etc.)
 
 # Chapter 13: A Philosophy of Streaming Systems
+
+## Data Integration
+### Combining Specialized Tools by Deriving Data
+#### Reasoning about dataflows
+#### Derived data versus distributed transactions
+#### The limits of total ordering
+#### Ordering events to capture causality
+### Batch and Stream Processing
+#### Maintaining derived state
+#### Reprocessing data for application evolution
+#### Unifying batch and stream processing
+
+## Unbundling Databases
+### Composing Data Storage Technologies
+#### Creating and index
+#### The meta-database of everything
+#### Making unbundling work
+#### Unbundled versus integrated systems
+### Designing Applications Around Dataflow
+#### Application code as a derivation function
+#### Separation of application code and state
+#### Dataflow: Interplay between state changes and application code
+#### Stream processors and services
+### Observing Derived State
+#### Materialized views and caching
+#### Stateful, offline-capable clients
+#### Pushing state changes to clients
+#### End-to-end event streams
+#### Reads are events too
+#### Multishard data processing
+
+## Aiming for Correctness
+### The End-to-End Argument for Databases
+#### Exactly-once execution of an operation
+#### Duplicate suppression
+#### Uniquely identifying requests
+#### The end-to-end argument
+#### Applying end-to-end thinking in data systems
+### Enforcing Constraints
+#### Uniqueness constraints require consensus
+#### Uniqueness in log-based messaging
+#### Multishard request processing
+### Timeliness and Integrity
+#### Correctness of dataflow systems
+#### Lossely interpreted constraints
+#### Coordination-avoiding data systems
+### Trust, but Verify
+#### Maintaining integrity in the face of software bugs
+#### Don't just blindly trust what they promise
+#### Designing for auditability
+#### The end-to-end argument again
+#### Tools for auditable data systems
+
 # Chapter 14: Doing the Right Thing
