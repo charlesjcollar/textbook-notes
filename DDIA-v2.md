@@ -2695,16 +2695,50 @@ SELECT ?personName WHERE {
   - Windowing is by even time, not processing time (since that is useless when reprocessing).
 
 ## Unbundling Databases
+- Databases and the filesystem are both information management systems for handling saving and retrieving data.
+- Filesystems were built for programmers and only somewhat abstract from the hardware-level, while databases are much more abstracted, providing SQL and transactions.
+
 ### Composing Data Storage Technologies
+- There are parallels bewteen database features and the derived systems built from batch and stream processors.
+
 #### Creating and index
+- Very similar to setting up a new follower: scan over all the current records, then process new updates that have come in since starting. Then keep up-to-date.
+
 #### The meta-database of everything
+- Batch/stream/ETL processes that build derived data systems are like triggers in a database or index algorithms in a database. With this view, a whole organization's data looks like one large, distributed database.
+- A _federated database_ provides a unified query interface to a wide variety of underlying storage engines, allowing combining data from disparate places.
+- _Unbundling databases_ is the philosophy of using CDC and event logs to decouple to allow data/writes to propogate across technologies.
+- Both federation and unbundling try to build a good system out of diverse components (one for reading, one for writing).
+
 #### Making unbundling work
+- A robust and practical way to synchronize distributed transactions is with an async event log with idempotent writes.
+- Log based integration has loose coupling:
+  - Individual components going out doesn't affect the whole system (usually).
+  - Easier to work on systems in an organization when they can be developed and maintained more independently of one another.
+
 #### Unbundled versus integrated systems
+- Some reasons to not unbundle: multiple moving parts is complex (is the complexity necessary?); single, integrated software can be more predictable.
+- Best to keep things simple: if a single technology does everything you need, just do that. Unbundling is necessary when no one piece of software does all.
+
 ### Designing Applications Around Dataflow
+- Like a spreadsheet, we want data in some places (cells) to change upon a change somewhere else. But do this in a fault-tolerant, scalable, distributed way.
+
 #### Application code as a derivation function
+- When a dataset is derived from another dataset, it goes ghrough some kind of transformation (e.g. inverted index for a search engine). This is a _derivation function_.
+- When no standard out-of-the-box function exists for a needed data transformation, custom code is required. Databases struggle with running custom code.
+
 #### Separation of application code and state
+- Not good to run custom code in a database, though theoretically possible. Better to run it in a cluster management environment like K8, Docker, etc.
+- Web applications are usually stateless, and better to keep stateless services separate from stateful services (databases).
+- Typically, programming languages nor databases have offered the ability to subscribe to when a piece of data changes. Polling was necessary. Subscribing is relatively new in both databases and programming languages.
+
 #### Dataflow: Interplay between state changes and application code
+- Stable message ordering and fault-tolerant message processing are less expensive and more robust than distributed transactions, so better to rely on this approach for building derived data systems.
+
 #### Stream processors and services
+- Stream processors are similarly decoupled like microservices, but their dataflow is one-directional and asynchronous.
+- Can be faster to pipe upstream data into a local copy on a request server so that synchronous upstream calls aren't necessary.
+
 ### Observing Derived State
 #### Materialized views and caching
 #### Stateful, offline-capable clients
